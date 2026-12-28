@@ -241,9 +241,9 @@ arguments" in the table: `account`, `mailbox`, `all_mailboxes`, `unread`,
 | `mailctl_move` | `move` | `ids`, `mailbox`, `account`, `expect` |
 | `mailctl_flag` | `flag`, `unflag` | `ids`, `flagged`, `account`, `expect` |
 | `mailctl_mark_read` | `mark-read`, `mark-unread` | `ids`, `read`, `account`, `expect` |
-| `mailctl_draft_create` | `draft-create` | `to`, `cc`, `bcc`, `subject`, `body`, `account`, `attachments`, `template`, `variables`, `request_id` |
-| `mailctl_reply_draft` | `reply-draft` | `id`, `body`, `all`, `cc`, `bcc`, `attachments`, `account`, `request_id`, `expect` |
-| `mailctl_forward_draft` | `forward-draft` | `id`, `to`, `cc`, `bcc`, `body`, `attachments`, `account`, `request_id`, `expect` |
+| `mailctl_draft_create` | `draft-create` | `to`, `cc`, `bcc`, `subject`, `body`, `account`, `signature`, `attachments`, `open`, `template`, `variables`, `request_id` |
+| `mailctl_reply_draft` | `reply-draft` | `id`, `body`, `all`, `cc`, `bcc`, `attachments`, `account`, `signature`, `request_id`, `expect` |
+| `mailctl_forward_draft` | `forward-draft` | `id`, `to`, `cc`, `bcc`, `body`, `attachments`, `account`, `signature`, `request_id`, `expect` |
 | `mailctl_template_save` | `template save` | `name`, `subject`, `body`, `to`, `cc`, `bcc`, `account`, `replace` |
 | `mailctl_mailbox_create` | `mailbox-create` | `account`, `name` |
 | `mailctl_rule_set_enabled` | `rule-enable`, `rule-disable` | `name`, `enabled` |
@@ -593,8 +593,8 @@ MailCTL can serve the same tools to Claude Code, Codex, and Claude
 Desktop on your other Macs. Other devices can connect too, but must
 supply the token themselves. Nothing is exposed to the public internet:
 MailCTL uses Tailscale Serve and never Funnel. Funnel is set per port,
-and with it on for port 443 `/mailctl` would be public. So setup stops
-while Funnel is on for port 443, and `mailctl mcp status`,
+and with it on for the port MailCTL uses, `/mailctl` would be public. So
+setup stops while Funnel is on for that port, and `mailctl mcp status`,
 `mailctl mcp doctor` and `mailctl doctor` report it as a failure. Turn
 Funnel off for that port (`tailscale funnel status` shows it), or run
 `mailctl mcp uninstall tailscale`.
@@ -627,12 +627,34 @@ it:
    says to rerun it with `--port`.
 4. Runs `tailscale serve` to publish that port at `/mailctl` on this
    Mac's tailnet name, over HTTPS on port 443. Other services can share
-   port 443 under their own paths. If `/mailctl` already points somewhere
-   else, the command stops and prints how to clear it.
+   port 443 under their own paths. If `/mailctl` is already used for
+   something else, the command stops, changes nothing, and prints how to
+   clear it.
 
 The endpoint is `https://<your-mac>.<tailnet>.ts.net/mailctl`. Its name
 is recorded at install, so run the command again if you rename the Mac
 in Tailscale.
+
+### Use another HTTPS port
+
+If port 443 is taken, for example by a service that uses Funnel, choose
+another one:
+
+```bash
+mailctl mcp install tailscale --https-port 8443
+```
+
+- The port can be any number from 1 to 65535. The address then includes
+  it: `https://<your-mac>.<tailnet>.ts.net:8443/mailctl`. Update it on
+  the Macs that connect. The token stays the same.
+- MailCTL remembers the port. Upgrades and later installs keep it, until
+  you give another one. `--https-port 443` goes back.
+- When you change the port, the new address works before MailCTL takes
+  the old one away.
+- `--https-port` is the port other devices connect to. `--port` is the
+  one MailCTL listens on inside this Mac.
+- `mailctl mcp uninstall tailscale` removes `/mailctl` from the port in
+  use, and nothing else.
 
 ### Connect another Mac
 

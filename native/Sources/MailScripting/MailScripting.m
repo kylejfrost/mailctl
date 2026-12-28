@@ -110,6 +110,29 @@ void MailCTLSetContent(SBObject<MailOutgoingMessage> *message, NSString *text) {
     message.content = (SBObject<MailRichText> *)(id)text;
 }
 
+void MailCTLSetSignature(SBApplication *app, SBObject<MailOutgoingMessage> *message, NSString *_Nullable name) {
+    // `set message signature of theMessage to missing value` in AppleScript.
+    id signature = [NSAppleEventDescriptor descriptorWithTypeCode:'msng'];
+    if (name != nil) {
+        signature = [[(id<MailApplication>)app signatures] objectWithName:name];
+    }
+    message.messageSignature = signature;
+}
+
+NSString *_Nullable MailCTLSignatureName(SBObject<MailOutgoingMessage> *message) {
+    id signature = [message.messageSignature get];
+    if (![signature isKindOfClass:[SBObject class]]) {
+        return nil;
+    }
+    NSString *name = [(SBObject<MailSignature> *)signature name];
+    return name.length > 0 ? name : nil;
+}
+
+void MailCTLOpenMailto(SBApplication *app, NSString *link) {
+    [(id<MailApplication>)app mailto:link];
+    [app activate];
+}
+
 NSArray<NSString *> *MailCTLRemoveRecipients(SBElementArray *recipients, NSSet<NSString *> *addresses) {
     NSArray<NSString *> *current = MailCTLAddresses(recipients);
     NSMutableArray<NSString *> *removed = [NSMutableArray array];
@@ -155,6 +178,10 @@ NSArray<NSString *> *MailCTLAddresses(SBElementArray *recipients) {
 
 NSArray<NSString *> *MailCTLNames(SBElementArray *items) {
     return MailCTLStrings(items, @"name");
+}
+
+NSArray<NSString *> *MailCTLWindowTitles(SBApplication *app) {
+    return MailCTLNames([(id<MailApplication>)app windows]);
 }
 
 SBObject<MailMailbox> *_Nullable MailCTLMakeMailbox(SBApplication *app, NSString *name) {

@@ -466,6 +466,12 @@ the link, the error is `open_failed`, with `id`, `deepLink` and
 `gmailLabelStores` and `roleSource`. An account that belongs to another
 (iCloud, for one) also has `parent {id, name, type}`.
 
+`enabled: false` marks an account whose Mail switch is off in System
+Settings > Internet Accounts. Mail shows nothing from it and stops
+syncing it, but keeps its old messages in its database. MailCTL leaves
+those out of every list, count and search, as Mail does. Naming the
+account with `--account` is refused with `account_off`.
+
 `gmailLabelStores: true` marks an account whose mailboxes are Gmail
 labels: macOS's account settings say so, or the account has a
 `[Gmail]` mailbox. `archive` and `move` are refused there, before any
@@ -501,6 +507,13 @@ Mail's own definitions, read from its settings files, under
 mailboxes and rules and does not run them. A rule's `active` says
 whether it is on, and is left out when Mail has not recorded that on this
 Mac. `signatures --body` adds each signature's text.
+
+Each signature has `accounts`, the accounts it belongs to in Mail's
+settings. The top-level `accounts[]` says what Mail puts in a new
+message from each account: `{id, name, addresses, signatures, choose,
+signature}`. `choose` is `selected`, `random`, `sequential`, `none`, or
+`unknown` when MailCTL could not read the setting. `signature` is the
+id of the selected one.
 
 ### `vips` and `flags`
 
@@ -993,7 +1006,8 @@ mailctl forward-draft 12 --to ada@example.com --request-id fwd-12 --json
 - **`draft-create`** needs at least one `--to`, from the command line or
   from a template. `--account` picks the address the draft is sent
   from. A name that matches two accounts is refused with
-  `account_ambiguous`.
+  `account_ambiguous`. `--open` leaves the message open in Mail; see
+  [the end of this section](#text-without-a-quotation).
 - **`reply-draft ID`** has Mail write the subject, the recipients
   (Reply-To before From) and the headers that thread the reply. `--to`,
   `--cc` and `--bcc` add recipients. `--all` replies to everyone, then
@@ -1017,6 +1031,15 @@ reply, or its headers and text under "Begin forwarded message:" for a
 forward. The original is cut at 100,000 characters, and left out when
 Mail has not downloaded its text. In both cases `warnings` says so and
 `status` is `partial`.
+
+**Signature.** A draft gets the signature chosen for its account in
+Mail > Settings > Signatures. If that is None, it gets none. With 'At
+Random' or 'In Sequential Order', a new draft gets one of the account's
+signatures at random. `--signature NAME` picks another one, by its name
+or id from `mailctl signatures`, and `--signature none` leaves it out.
+An unknown name is refused with `signature_not_found`, and one that two
+signatures share with `signature_ambiguous`. The result's `signature`
+is the name of the one Mail put in, and `null` for none.
 
 **Attachments.** `--attach FILE` takes a regular file you own: up to 20
 files, 15 MiB each and 18 MiB together. MailCTL refuses symbolic links,
@@ -1079,7 +1102,7 @@ seconds. Mail can take that long to put a large file in a draft.
   at it in Drafts.
 - `beforeSending` says how to stop the text from showing as a
   quotation. It is there whenever the draft has text, and does not
-  change `status`. See the end of this section.
+  change `status`. See [Text without a quotation](#text-without-a-quotation).
 - `threaded` (replies only) says the draft names the original in
   In-Reply-To.
 - `source` (replies and forwards) is the message the draft was built
@@ -1148,10 +1171,11 @@ outcome is kept for seven days.
   (`mail_refused`, for one) when it did not. Look in Drafts in both
   cases.
 
-**Some recipients see the text as a quotation.** Mail puts any text a
-script gives it inside a quote block, in a new draft, a reply and a
-forward alike. MailCTL can't turn that off. The draft looks normal in
-Mail on the Mac. On another device, or once you send it:
+#### Text without a quotation
+
+Mail puts the text of a saved draft inside a quote block, in a new
+draft, a reply and a forward alike. MailCTL can't turn that off. The
+draft looks normal in Mail on the Mac. On another device, or once you send it:
 
 - An app that uses the formatting Mail wrote can show normal text.
 - An app that drops that formatting can indent the whole message or
@@ -1162,6 +1186,30 @@ To fix a draft before you send it, open it in Mail, click in the text,
 choose Edit > Select All, then Format > Quote Level > Decrease. The
 quoted original in a reply keeps its `> ` lines, because MailCTL writes
 those as text. The result says how to do this in `beforeSending`.
+
+For a new message there is another way:
+
+```bash
+mailctl draft-create --open --to ada@example.com --subject "Plans" --body "Thursday works."
+```
+
+`--open` opens the message in a Mail window and leaves it there. Its
+text is not a quotation, so there is nothing to fix. You check it and
+send it from that window.
+
+- Mail comes to the front.
+- Mail picks the account and the signature, as when you write a new
+  message yourself. `--account`, `--signature` and `--attach` are
+  refused with `--open`; set those in the window.
+- The result has `openInMail: true` and no `beforeSending`. `verified:
+  true` means Mail opened a new window for the message. MailCTL does not
+  read its contents back.
+- Mail can save a copy in Drafts while the window is open. If you close
+  the window, Mail asks whether to keep the draft.
+- A recipient's name with a comma or another mark that needs quotation
+  marks is left out, and the address stays.
+- It works for new messages only. Replies and forwards still need the
+  fix above.
 
 MailCTL writes plain text only. Until you send it, a draft's own
 plain-text part is empty, and `mailctl body` reads the HTML.
@@ -1262,7 +1310,7 @@ A shortened result:
 
 ```json
 {
-  "status": "ok", "version": "1.2.0", "protocolVersion": 1, "accessLevel": "read-write",
+  "status": "ok", "version": "1.3.0", "protocolVersion": 1, "accessLevel": "read-write",
   "writes": {"available": true, "automation": "authorized",
              "verbs": {"archive": true, "draft-create": true, "flag": true},
              "reserved": {"trash": false, "junk": false},
@@ -1359,7 +1407,7 @@ and `fish`; zsh is the default). It completes every command name.
 ### `version`, `help`, `splash`
 
 `mailctl version --json` returns
-`{"name": "mailctl", "version": "1.2.0", "protocolVersion": 1}`.
+`{"name": "mailctl", "version": "1.3.0", "protocolVersion": 1}`.
 `mailctl --version` and `-V` print the same version.
 `mailctl help COMMAND` is the same as `mailctl COMMAND --help`.
 
@@ -1408,6 +1456,9 @@ MailCTL refuses these itself, before Mail is asked anything. Most exit
 | `gmail_system_mailbox` | `mailbox-create` inside Gmail's `[Gmail]` folder |
 | `account_mismatch` | `--account` names an account the message is not in |
 | `account_ambiguous` | The account name matches more than one account, such as two Gmail accounts both called `Google`. Use the id or address `mailctl accounts` lists |
+| `account_off` | 'Mail' is turned off for the account in System Settings > Internet Accounts. A read that names the account answers this too |
+| `signature_not_found` | `--signature` names no signature in Mail. The message lists them |
+| `signature_ambiguous` | Two signatures have the name `--signature` gave. Mail can only be asked by name, so rename one |
 | `account_has_no_address` | The account (On My Mac, for one) has no address to send from |
 | `mailbox_unknown` | `archive` on an account whose archive mailbox MailCTL does not know. Name one with `--mailbox` |
 | `not_found` | The id is not in Mail's database |

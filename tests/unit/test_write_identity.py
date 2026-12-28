@@ -118,6 +118,8 @@ def host(monkeypatch, tmp_path):
             # The check after a move reads where the message is now, not which one to change.
             return state["index"].answer(argv)
         state["reads"].append(list(argv))
+        if argv[0] == "signatures":
+            return {"signatures": [], "accounts": []}
         if argv[0] == "accounts":
             return ACCOUNTS
         if argv[0] == "info":

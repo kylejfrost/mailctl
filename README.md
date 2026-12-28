@@ -12,7 +12,7 @@ Everything goes through **MailCTL Capability Host**, a small signed app that hol
 
 ## Install
 
-You need a Mac running macOS 26 or later, with your accounts set up in Apple Mail. MailCTL reads the mail Mail has already downloaded, so reads work even when Mail is closed; changes need Mail open.
+You need a Mac running macOS 26 or later, with your accounts set up in Apple Mail, and an administrator's password, once. On a standard account, macOS asks for an administrator's name and password. MailCTL reads the mail Mail has already downloaded, so reads work even when Mail is closed; changes need Mail open.
 
 **Download (recommended).** On a Mac with Apple silicon, download `MailCTL-arm64.dmg` from [Releases](https://github.com/viticci/mailctl/releases), open it, and double-click 'Install MailCTL'. The installer opens Terminal, checks that MailCTL is signed with the MacStories Developer ID and notarized by Apple, installs it, and walks you through setup. It asks for your Mac password once, to put MailCTL's own copy of Python in `/Library/MailCTL`, where other apps can't change it. You don't need Homebrew, Xcode, or an Apple developer account.
 

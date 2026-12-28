@@ -16,12 +16,13 @@ from .folder_names import ENGLISH, fold, languages_of, role_for
 from .locator import mbox_path, parse_mailbox_url
 from .store import connect_readonly
 
+LOCAL_TYPE = "com.apple.account.OnMyDevice"
 MAIL_STORE_TYPES = frozenset(
     {
         "com.apple.account.IMAP",
         "com.apple.account.IMAPMail",
         "com.apple.account.Exchange",
-        "com.apple.account.OnMyDevice",
+        LOCAL_TYPE,
         "com.apple.account.POP",
     }
 )
@@ -114,6 +115,8 @@ class Account:
     parent_id: str | None = None
     parent_name: str | None = None
     parent_type: str | None = None
+    # False when Mail is turned off for the account (`accounts_mail_is_off_for`).
+    enabled: bool = True
 
     def to_json(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -125,6 +128,7 @@ class Account:
             "diskRoot": self.disk_root,
             "roleSource": self.role_source,
             "gmailLabelStores": self.gmail_label_stores,
+            "enabled": self.enabled,
         }
         if self.parent_id:
             payload["parent"] = {
@@ -351,6 +355,103 @@ def _roles_from_dataclass(raw_dc: Any) -> tuple[dict[str, str], bool, str]:
     return roles, gmail, source
 
 
+_MAIL_DATACLASS = "com.apple.Dataclass.Mail"
+
+
+def accounts_mail_is_off_for(path: Path | str | None = None) -> set[str]:
+    """The ids, in capitals, of the mail accounts whose Mail switch is off.
+
+    That is the Mail switch under Internet Accounts in System Settings. Mail
+    then shows nothing from the account and stops syncing it, and leaves its
+    messages in the Envelope Index as they were that day (NOTES-FOR-BUILDERS.md
+    K27). macOS keeps the switch on the mail account or on the account above it
+    (iCloud, Google), so an account is off only when neither has it on.
+
+    Empty when the switches cannot be read, and when no account has Mail on:
+    showing an account that is off costs less than hiding one that is not.
+    """
+    db_path = Path(path) if path is not None else default_accounts_db()
+    if not db_path.exists():
+        return set()
+    try:
+        conn = connect_readonly(db_path)
+    except sqlite3.Error:
+        return set()
+    try:
+        mail = [
+            int(row["Z_PK"])
+            for row in conn.execute("SELECT Z_PK, ZNAME FROM ZDATACLASS")
+            if unarchive_keyed(row["ZNAME"]) == _MAIL_DATACLASS
+        ]
+        # Core Data numbers its join tables, and the numbers can change
+        # between macOS versions, so the table and its columns are found by name.
+        table = next(
+            str(row[0])
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            if str(row[0]).endswith("ENABLEDDATACLASSES")
+        )
+        columns = _table_columns(conn, table)
+        owner = next(name for name in columns if name.endswith("ENABLEDACCOUNTS"))
+        dataclass_column = next(name for name in columns if name.endswith("ENABLEDDATACLASSES"))
+        on = {
+            int(row[0])
+            for row in conn.execute(f'SELECT "{owner}", "{dataclass_column}" FROM "{table}"')
+            if row[1] in mail
+        }
+        rows = conn.execute(
+            """
+            SELECT a.Z_PK AS pk, a.ZIDENTIFIER AS ident, a.ZPARENTACCOUNT AS parent_pk, t.ZIDENTIFIER AS type_id
+            FROM ZACCOUNT a LEFT JOIN ZACCOUNTTYPE t ON t.Z_PK = a.ZACCOUNTTYPE
+            """
+        ).fetchall()
+    except (sqlite3.Error, StopIteration):
+        return set()
+    finally:
+        conn.close()
+    by_pk = {int(row["pk"]): dict(row) for row in rows}
+    off: set[str] = set()
+    any_on = False
+    for row in by_pk.values():
+        if not row["ident"] or row["type_id"] not in MAIL_STORE_TYPES or row["type_id"] == LOCAL_TYPE:
+            continue
+        chain = [row, *_parent_chain(row["parent_pk"], by_pk)]
+        if any(int(item["pk"]) in on for item in chain):
+            any_on = True
+        else:
+            off.add(str(row["ident"]).upper())
+    return off if any_on else set()
+
+
+def hide_accounts_mail_is_off_for(conn: sqlite3.Connection, path: Path | str | None = None) -> None:
+    """Make this connection read the Envelope Index without those accounts.
+
+    A temporary view with the table's own name comes before the table, so
+    every query on this connection agrees with what Mail shows. It lives in
+    the connection only: Mail's database is open read-only and is not touched.
+    """
+    off = accounts_mail_is_off_for(path)
+    if not off:
+        return
+    hidden = [
+        int(row["id"])
+        for row in conn.execute("SELECT ROWID AS id, url FROM mailboxes").fetchall()
+        if (parse_mailbox_url(row["url"]).account or "").upper() in off
+    ]
+    if not hidden:
+        return
+    listed = ",".join(str(ident) for ident in hidden)
+    conn.execute("PRAGMA query_only = OFF")
+    for table, column in (("messages", "mailbox"), ("mailboxes", "ROWID")):
+        # `*` leaves the row number out when the table does not declare it.
+        declared = any(name.upper() == "ROWID" for name in _table_columns(conn, table))
+        fields = "*" if declared else "ROWID AS ROWID, *"
+        conn.execute(
+            f"CREATE TEMP VIEW {table} AS SELECT {fields} FROM main.{table} "
+            f"WHERE {column} IS NULL OR {column} NOT IN ({listed})"
+        )
+    conn.execute("PRAGMA query_only = ON")
+
+
 def load_accounts_db(
     path: Path | str | None = None,
     *,
@@ -443,6 +544,9 @@ def load_accounts_db(
         conn.close()
         return [], warnings
     conn.close()
+    off = accounts_mail_is_off_for(db_path)
+    for account in accounts:
+        account.enabled = account.id.upper() not in off
     if wanted_ids is not None:
         wanted_upper = {item.upper() for item in wanted_ids}
         accounts = [item for item in accounts if item.id.upper() in wanted_upper]
@@ -685,6 +789,12 @@ def match_account(accounts: list[Account], token: str) -> Account | None:
             raise UsageError(
                 f"{token} names more than one account: {named}. Give the account's id instead.",
                 code="account_ambiguous",
+            )
+        if not tied[0].enabled:
+            raise UsageError(
+                f"Mail is turned off for the account {tied[0].name}, so Mail shows nothing from it. "
+                "Turn Mail on for it in System Settings > Internet Accounts.",
+                code="account_off",
             )
         return tied[0]
 

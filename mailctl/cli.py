@@ -240,6 +240,11 @@ def _register_write_commands(sub: Any) -> None:
             metavar="ID",
             help="Name this draft. Calling again with the same id returns it instead of making another",
         )
+        parser.add_argument(
+            "--signature",
+            metavar="NAME",
+            help="Use this Mail signature, or `none`. Without it, the draft gets the one Mail uses for its account",
+        )
         _output_flags(parser)
         return parser
 
@@ -248,6 +253,12 @@ def _register_write_commands(sub: Any) -> None:
     draft.add_argument("--account", help="Send from this Mail account's address")
     draft.add_argument("--template", metavar="NAME", help="Start from a saved template (`mailctl template list`)")
     draft.add_argument("--var", action="append", metavar="NAME=VALUE", help="Fill a template placeholder")
+    draft.add_argument(
+        "--open",
+        action="store_true",
+        help="Leave the message open in a Mail window, where its text is not a quotation. "
+        "Uses Mail's own account and signature, and takes no attachments",
+    )
 
     reply = draft_verb("reply-draft")
     reply.add_argument("id", nargs="?", metavar="ID", help="The message to answer, by the id `mailctl inbox` prints")

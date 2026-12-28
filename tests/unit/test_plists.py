@@ -19,6 +19,7 @@ from mailctl.engine.plists import (
     decode_vip_mailboxes,
     mailbox_category_last_seen,
     read_plist,
+    signature_choices,
     unwrap_ubiquitous,
 )
 
@@ -150,6 +151,19 @@ def test_signatures_optional_body():
     assert "body" not in listed[0]
     with_body = decode_signatures(catalog, files, include_body=True)
     assert "Thanks," in with_body[0]["body"]
+
+
+def test_which_signature_mail_uses_for_an_account():
+    """Mail's own choices: one signature, none, at random. "None" is a missing entry."""
+    owned = {"A": {"Signatures": ["1", "2"]}, "B": {"Signatures": ["3"]}, "C": {"Signatures": ["1", "3"]}}
+    settings = {"SignaturesSelected": {"a": "2"}, "SignatureSelectionMethods": {"A": "SelectedOnly", "C": "Randomize"}}
+    chosen = signature_choices(["A", "B", "C", "D"], owned, settings)
+    assert {key: (row["choose"], row["signature"]) for key, row in chosen.items()} == {
+        "A": ("selected", "2"), "B": ("none", None), "C": ("random", None), "D": ("none", None)}
+    # Without Mail's settings, an account with one signature uses it, and with several nobody can tell.
+    unread = signature_choices(["A", "B", "D"], owned, None)
+    assert {key: (row["choose"], row["signature"]) for key, row in unread.items()} == {
+        "A": ("unknown", None), "B": ("selected", "3"), "D": ("none", None)}
 
 
 def test_biome_present_not_decoded(tmp_path: Path):

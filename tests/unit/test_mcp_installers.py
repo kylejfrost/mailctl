@@ -520,9 +520,9 @@ def test_tailscale_dry_run_does_not_install(home, monkeypatch):
 
 
 def test_tailscale_install_records_the_client(home, monkeypatch):
-    monkeypatch.setattr(installers.tailscale, "install", lambda launcher, port=None: {"ok": True, "port": port})
-    entry = installers.install_client("tailscale", port=8765)
-    assert entry == {"ok": True, "port": 8765}
+    monkeypatch.setattr(installers.tailscale, "install", lambda launcher, port=None, https=None: {"ok": True, "port": port, "https": https})
+    entry = installers.install_client("tailscale", port=8765, https_port=8443)
+    assert entry == {"ok": True, "port": 8765, "https": 8443}
     assert preferences.mcp_installed_clients() == ["tailscale"]
 
 

@@ -296,6 +296,7 @@ def _draft_common(argv: list[str], arguments: dict[str, Any]) -> list[str]:
     _opt(argv, "--body", arguments.get("body"))
     _each(argv, "--attach", arguments.get("attach_paths"))
     _opt(argv, "--account", arguments.get("account"))
+    _opt(argv, "--signature", arguments.get("signature"))
     _opt(argv, "--request-id", arguments.get("request_id"))
     return argv
 
@@ -305,6 +306,7 @@ def _draft_argv(arguments: dict[str, Any]) -> list[str]:
     _opt(argv, "--subject", arguments.get("subject"))
     _opt(argv, "--template", arguments.get("template"))
     _each(argv, "--var", [f"{key}={value}" for key, value in (arguments.get("variables") or {}).items()])
+    _flag(argv, "--open", arguments.get("open"))
     return argv
 
 
@@ -400,6 +402,10 @@ _TEMPLATE_NAME = r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$"
 _QUOTED_BY_MAIL = (
     "Mail saves the text as a quotation, and some recipients see it as one. Tell the person "
     "before they send, with the fix: in the draft, Select All, then Format > Quote Level > Decrease."
+)
+_SIGNATURE = string_prop(
+    "A signature's name from mailctl_signatures, or none. Left out, the draft gets the one Mail uses for its account.",
+    max_length=512,
 )
 _ATTACHMENTS = array_prop("Files to attach.", items=ATTACHMENT_ITEM, max_items=20)
 _TEMPLATE_VARIABLES = object_prop(
@@ -733,7 +739,10 @@ TOOLS: list[ToolSpec] = [
     ToolSpec(
         name="mailctl_signatures",
         title="List Signatures",
-        description="Mail's signatures and the accounts they belong to; body adds their text.",
+        description=(
+            "Mail's signatures, the accounts each belongs to, and which one Mail puts in a new message "
+            "from each account; body adds their text."
+        ),
         input_schema=object_schema({"body": boolean_prop("Include each signature's text.")}),
         argv=lambda arguments: ["signatures"] + (["--body"] if arguments.get("body") else []),
     ),
@@ -854,6 +863,8 @@ TOOLS: list[ToolSpec] = [
             "A field you leave out or send empty keeps the template's value, so an empty to, cc or "
             "bcc does not remove its recipients. "
             "Attachments are read back from the saved draft. " + _QUOTED_BY_MAIL
+            + " Or pass open: true, and the text is not a quotation: the message is left open in a "
+            "window on the Mac's screen, from Mail's own account, without attachments."
         ),
         input_schema=object_schema(
             {
@@ -864,6 +875,10 @@ TOOLS: list[ToolSpec] = [
                 "body": string_prop("Message body, as plain text.", max_length=100000),
                 "account": string_prop("Send from this account's address.", max_length=512),
                 "attachments": _ATTACHMENTS,
+                "signature": _SIGNATURE,
+                "open": boolean_prop(
+                    "Leave the message open in a Mail window. Not with account, signature or attachments."
+                ),
                 "template": string_prop("A saved template to start from.", max_length=64),
                 "variables": _TEMPLATE_VARIABLES,
                 "request_id": _REQUEST_ID,
@@ -896,6 +911,7 @@ TOOLS: list[ToolSpec] = [
                     "that received it.",
                     max_length=512,
                 ),
+                "signature": _SIGNATURE,
                 "request_id": _REQUEST_ID,
                 "expect": _EXPECT_ONE,
             },
@@ -923,6 +939,7 @@ TOOLS: list[ToolSpec] = [
                 "body": string_prop("Text above the forwarded message, plain.", max_length=100000),
                 "attachments": _ATTACHMENTS,
                 "account": string_prop("Refuse unless the message is in this account.", max_length=512),
+                "signature": _SIGNATURE,
                 "request_id": _REQUEST_ID,
                 "expect": _EXPECT_ONE,
             },

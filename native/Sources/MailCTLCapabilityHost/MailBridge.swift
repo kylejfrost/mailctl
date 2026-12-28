@@ -1088,11 +1088,78 @@ enum MailBridge {
         }
     }
 
+    /// Put the signature the client chose in an outgoing message, and return
+    /// its name, or nil when the message has none.
+    ///
+    /// `signature` in the draft is `name`, empty for none, or `byAddress`, a
+    /// name for each of the caller's addresses: when no account was named,
+    /// only Mail knows which one it wrote from. Without either, the message
+    /// keeps the signature Mail gave it.
+    private static func applySignature(
+        _ app: MailApp, _ message: Outgoing, draft: [String: Any], request: [String: Any]
+    ) throws -> String? {
+        let wish = (draft["signature"] as? [String: Any]) ?? [:]
+        var name = wish["name"] as? String
+        if name == nil, let byAddress = wish["byAddress"] as? [String: String] {
+            boundEvents(app, by: request)
+            let sender = readBack(app) { message.sender ?? "" } ?? ""
+            name = byAddress[WriteOutcome.bareAddress(sender).lowercased()]
+        }
+        if let name {
+            boundEvents(app, by: request)
+            try change(app, draftStarted: true) { MailCTLSetSignature(app, message, name.isEmpty ? nil : name) }
+        }
+        return readBack(app) { MailCTLSignatureName(message) } ?? nil
+    }
+
+    /// Have Mail open a new message in a window, from a `mailto:` link.
+    ///
+    /// It is the only way a script can give Mail text that is not saved as a
+    /// quotation. Mail lists no such message among its outgoing messages, so
+    /// nothing can be added to it from here, and closing its window always
+    /// makes Mail ask the person. So it is left open for them.
+    private static func openMessage(_ request: [String: Any], link: String, subject: String) throws -> [String: Any] {
+        guard link.hasPrefix("mailto:") else {
+            throw Failure(code: "invalid_argument", message: "MailCTL opens only a mailto: link in Mail.")
+        }
+        let app = try mailApplication(for: request)
+        // The window carries the subject as its title. Another one may already.
+        func windows() -> Int? {
+            boundEvents(app, by: request)
+            return readBack(app) { MailCTLWindowTitles(app) }?.filter { subject.isEmpty || $0 == subject }.count
+        }
+        let earlier = windows()
+        try change(app) { MailCTLOpenMailto(app, link) }
+        // Mail answers before the window has its title.
+        var shown = false
+        for _ in 0..<25 where !shown {
+            Thread.sleep(forTimeInterval: 0.2)
+            if let earlier, let now = windows() { shown = now > earlier }
+        }
+        var payload: [String: Any] = [
+            "protocolVersion": MailCTLInfo.protocolVersion,
+            "verb": "draft-create",
+            "status": shown ? "ok" : "partial",
+            "created": true,
+            "openInMail": true,
+            "verified": shown,
+            "subject": subject,
+            "note": "The message is open in a Mail window for you to check and send. Mail also keeps a copy in Drafts.",
+        ]
+        if !shown {
+            payload["note"] = "Mail took the message, and MailCTL did not see its window. Look in Mail before trying again."
+        }
+        return payload
+    }
+
     /// Make a draft and leave it in Drafts. Nothing here can send: `send` is a
     /// refused verb in MailCTL, and this never calls Mail's send command.
     private static func createDraft(_ request: [String: Any]) throws -> [String: Any] {
         let draft = (request["draft"] as? [String: Any]) ?? [:]
         let subject = (draft["subject"] as? String) ?? ""
+        if let link = draft["mailto"] as? String {
+            return try openMessage(request, link: link, subject: subject)
+        }
         let body = (draft["body"] as? String) ?? ""
         let staged = try attachmentURLs(draft["attachments"])
         return try withMailCopies(of: staged) { files in
@@ -1139,9 +1206,13 @@ enum MailBridge {
         boundEvents(app, by: request)
         try change(app) { app.outgoingMessages()?.add(message) }
         let asked = wanted(draft, files: files)
+        let signature = try unsaved(app, message) {
+            try applySignature(app, message, draft: draft, request: request)
+        }
         try fillAndSave(app, message, wanted: asked, files: files, content: nil, request: request)
 
         let payload: [String: Any] = [
+            "signature": signature ?? NSNull(),
             "verb": "draft-create",
             "subject": subject,
             "to": asked.to,
@@ -1225,12 +1296,16 @@ enum MailBridge {
             }
         }
         let asked = wanted(draft, files: files)
+        let signature = try unsaved(app, message) {
+            try applySignature(app, message, draft: draft, request: request)
+        }
         try fillAndSave(
             app, message, wanted: asked, files: files, content: draft["content"] as? String, request: request
         )
 
         let sourceId = (targets[0]["messageId"] as? String) ?? ""
         var payload: [String: Any] = [
+            "signature": signature ?? NSNull(),
             "verb": verb,
             "subject": subject,
             "to": asked.to,

@@ -2,6 +2,17 @@
 
 All notable changes to MailCTL are recorded here. MailCTL uses semantic versioning.
 
+## 1.3.0 – 2026-12-28
+
+- **A draft gets the right signature.** Apple Mail gave every new draft MailCTL made the same signature, even when it belonged to another account. A draft now gets the one you chose for its account in Mail's settings, and none if you chose None. `--signature NAME` picks another one, and `--signature none` leaves it out. `mailctl signatures` shows which account uses which ([#7](https://github.com/viticci/mailctl/issues/7)).
+- **A new message can open in Mail without the quotation.** `mailctl draft-create --open` leaves the message open in a Mail window, and its text isn't saved as a quotation, so there's nothing to fix before you send it. Mail picks the account and the signature, and you add attachments yourself. Replies, forwards and drafts saved in the background still need the fix in Mail, because Mail has no such way for them ([#3](https://github.com/viticci/mailctl/issues/3)).
+- **Old messages from an account you turned off are gone.** When Mail is off for an account in System Settings, Mail hides its messages but keeps them in its database, and MailCTL still listed them. It now leaves them out, as Mail does, and `mailctl accounts` says which accounts are off ([#6](https://github.com/viticci/mailctl/issues/6)).
+- **You can install MailCTL on a standard account.** macOS asks for an administrator's name and password in its own window. Before, the installer needed an account that is an administrator itself.
+- **Remote access can use another HTTPS port.** `mailctl mcp install tailscale --https-port 8443` helps when port 443 is taken or open to the internet through Tailscale Funnel. MailCTL remembers the port in upgrades.
+- Setting up remote access no longer replaces a file or a text that Tailscale already serves at `/mailctl`. It stops and tells you, as it already did for another service.
+
+Thanks to PeterGracar, alec-bike and tonydehnke, who reported these problems.
+
 ## 1.2.0 – 2026-12-26
 
 - **MailCTL's commands are now in `~/.local/bin`.** They used to be in `~/bin`. An upgrade moves `mailctl`, `mctl` and `mail`, and leaves links in `~/bin`, so your scripts, your AI apps and your `PATH` keep working. You don't have to do anything. A folder you chose yourself with `MAILCTL_BIN_DIR` or `MAILCTL_PREFIX` stays as it is. The two hidden files MailCTL kept beside its commands are gone. macOS doesn't ask for any permission again.

@@ -135,7 +135,7 @@ def test_remove_withdraws_only_its_own_mount(monkeypatch: pytest.MonkeyPatch) ->
         return {"Web": {"m.ts.net:443": {"Handlers": {"/mailctl": {"Proxy": target}}}}} if target else {}
 
     monkeypatch.setattr(tailscale, "_serve_status", lambda: serving("http://127.0.0.1:9999"))
-    monkeypatch.setattr(tailscale, "withdraw_path", lambda *, path: calls.append(path))
+    monkeypatch.setattr(tailscale, "withdraw_path", lambda *, path, https=443: calls.append(path))
     result = tailscale.remove()
     assert result["ok"] and calls == [], "a mount that points elsewhere is left alone"
     assert "tailscale" not in saved[-1]
@@ -192,7 +192,7 @@ def _remove_env(monkeypatch, *, mount_after: str | None, agent: dict, status_fai
         return {"Web": {"m.ts.net:443": {"Handlers": {"/mailctl": {"Proxy": target}}}}}
 
     monkeypatch.setattr(tailscale, "_serve_status", serve_status)
-    monkeypatch.setattr(tailscale, "withdraw_path", lambda *, path: withdrawn.append(path))
+    monkeypatch.setattr(tailscale, "withdraw_path", lambda *, path, https=443: withdrawn.append(path))
     agents: list = []
     monkeypatch.setattr(tailscale, "remove_http_agent", lambda: agents.append(1) or agent)
     return saved, agents
@@ -249,6 +249,79 @@ def test_a_port_change_moves_the_mount_or_keeps_the_old_port(monkeypatch: pytest
     assert mounts["/mailctl"]["Proxy"] == f"http://127.0.0.1:{port}"
 
 
+class FakeServe:
+    """`tailscale serve` as MailCTL uses it: one route per port and path, kept in `routes`."""
+
+    def __init__(self, monkeypatch, routes, funnel=(), fails=()):
+        self.routes, self.log = dict(routes), []
+        ready = {"installed": True, "ready": True, "dnsName": "m.ts.net", "ips": [], "https": True}
+        web = lambda: {f"m.ts.net:{port}": {"Handlers": {path: to if isinstance(to, dict) else {"Proxy": to}}} for (port, path), to in self.routes.items()}
+
+        def run(arguments, *, timeout):
+            port = int(arguments[-3].split("=")[1])
+            path, target = arguments[-2].split("=")[1], arguments[-1]
+            self.log.append((port, target))
+            if port in fails:
+                return subprocess.CompletedProcess(arguments, 1, "", "no")
+            self.routes.pop((port, path), None) if target == "off" else self.routes.update({(port, path): target})
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+
+        monkeypatch.setattr(tailscale, "tailscale_path", lambda: Path("/opt/tailscale"))
+        monkeypatch.setattr(tailscale, "tailscale_status", lambda: ready)
+        monkeypatch.setattr(tailscale, "_serve_status",
+                            lambda: {"Web": web(), "AllowFunnel": {f"m.ts.net:{port}": True for port in funnel}})
+        monkeypatch.setattr(tailscale, "_run", run)
+        monkeypatch.setattr(tailscale, "install_http_agent", lambda _launcher: {"ok": True})
+        monkeypatch.setattr(tailscale, "remove_http_agent", lambda: {"ok": True, "removed": True})
+        monkeypatch.setattr(tailscale, "http_agent_status", lambda: {"running": True})
+        monkeypatch.setattr(tailscale, "http_health", lambda _config: {"ok": True, "name": "mailctl"})
+
+
+OURS = "http://127.0.0.1:7365"
+
+
+def test_the_https_port_is_chosen_kept_moved_and_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--https-port` (443 may be taken): our route moves, the upgrade keeps it, other routes stay."""
+    other = {(443, "/"): "http://127.0.0.1:3000"}
+    serve = FakeServe(monkeypatch, other)
+    assert tailscale.install(Path("/x/mailctl"))["url"] == "https://m.ts.net/mailctl"
+    assert "httpsPort" not in http_transport.load_http_config()["tailscale"]
+
+    moved = tailscale.install(Path("/x/mailctl"), https=8443)
+    assert moved["ok"] and moved["url"] == "https://m.ts.net:8443/mailctl" and "warnings" not in moved
+    assert serve.log[-2:] == [(8443, OURS), (443, "off")]  # the new address first
+    assert serve.routes == {**other, (8443, "/mailctl"): OURS}
+
+    # An upgrade runs the same command without the option.
+    assert tailscale.install(Path("/x/mailctl"))["httpsPort"] == 8443
+    view = tailscale.overview()
+    assert view["active"] and tailscale.state_text(view) == "serving at https://m.ts.net:8443/mailctl"
+
+    assert tailscale.remove()["ok"] and serve.routes == other
+
+
+def test_the_https_port_never_takes_or_removes_another_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    theirs = {(8443, "/mailctl"): "http://127.0.0.1:9", (443, "/mailctl"): OURS}
+    serve = FakeServe(monkeypatch, theirs, funnel=[10000])
+    http_transport.save_http_config({"port": 7365, "token": "tok", "tailscale": {"hostname": "m.ts.net"}})
+    refused = tailscale.install(Path("/x/mailctl"), https=8443)
+    assert refused["ok"] is False and "already serves" in refused["error"]
+    public = tailscale.install(Path("/x/mailctl"), https=10000)
+    assert public["ok"] is False and "Funnel is on for port 10000" in public["error"]
+    assert serve.routes == theirs and serve.log == []
+    assert tailscale.https_port(http_transport.load_http_config()) == 443  # still serving where it was
+
+
+def test_a_folder_shared_at_the_same_path_is_never_replaced_or_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A route can also serve a folder or a text; only a proxy was seen, so setup replaced those."""
+    theirs = {(443, "/mailctl"): {"Path": "/Users/me/Public"}}
+    serve = FakeServe(monkeypatch, theirs)
+    refused = tailscale.install(Path("/x/mailctl"))
+    assert refused["ok"] is False and "already serves files from /Users/me/Public" in refused["error"]
+    tailscale.remove()
+    assert serve.routes == theirs and serve.log == []
+
+
 def test_remove_is_not_ok_while_the_service_stays_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
     saved, _ = _remove_env(monkeypatch, mount_after=None, agent={"ok": False, "removed": False, "error": "launchd did not stop it"})
     result = tailscale.remove()
@@ -266,7 +339,7 @@ def test_install_publishes_only_after_mailctl_answers_on_the_port(monkeypatch: p
     monkeypatch.setattr(tailscale.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(tailscale, "_serve_status", lambda: {})
     published: list = []
-    monkeypatch.setattr(tailscale, "publish_path", lambda *, path, target, previous=None: published.append((path, target)))
+    monkeypatch.setattr(tailscale, "publish_path", lambda *, path, target, previous=None, https=443: published.append((path, target)))
     answer = {"ok": True, "name": "someone-else"}
     monkeypatch.setattr(tailscale, "http_health", lambda config: dict(answer))
     result = tailscale.install(Path("/x/mailctl"))

@@ -121,6 +121,7 @@ def fake_mac(monkeypatch, tmp_path, locations=None):
 def test_sudo_runs_a_fixed_script_with_the_requirement_and_app_as_arguments(monkeypatch, tmp_path):
     source = tmp_path / "it's $(evil)" / installer.APP_NAME
     monkeypatch.setattr(installer, "run", lambda *args, check=True: SimpleNamespace(returncode=77, stderr="", stdout=""))
+    monkeypatch.setattr(installer, "is_administrator", lambda: True)
     calls = []
     monkeypatch.setattr(installer.subprocess, "run",
                         lambda argv, **kwargs: calls.append(argv) or SimpleNamespace(returncode=1 if len(calls) == 1 else 0))
@@ -131,6 +132,38 @@ def test_sudo_runs_a_fixed_script_with_the_requirement_and_app_as_arguments(monk
                     installer.RELEASE_REQUIREMENT, str(source), installer.APP_NAME]
     # The sudo ticket is dropped even when the root step fails.
     assert forget == ["/usr/bin/sudo", "-k"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs osascript")
+def test_a_standard_account_gets_the_administrator_dialog_and_never_sudo(monkeypatch, tmp_path, capsys):
+    """The same fixed script, with every argument intact. Here the dialog is left out and
+    the script only prints, so this runs without a password."""
+    source = tmp_path / 'a b\'s "c" \\d $(evil)' / installer.APP_NAME
+    monkeypatch.setattr(installer, "run", lambda *args, check=True: SimpleNamespace(returncode=77, stderr="", stdout=""))
+    monkeypatch.setattr(installer, "is_administrator", lambda: False)
+    really, results = installer.subprocess.run, []
+
+    def osascript(argv, *, input, **kwargs):
+        assert argv[:3] == ["/usr/bin/osascript", "-", installer.ROOT_INSTALL_SCRIPT]
+        assert input.count("with administrator privileges") == 1
+        argv = [*argv[:2], 'printf "%s|" "$0" "$@"', *argv[3:]]
+        results.append(really(argv, input=input.replace(" with administrator privileges", ""), **kwargs))
+        return results[-1]
+
+    monkeypatch.setattr(installer.subprocess, "run", osascript)
+    installer.install_protected_python(source, installer.RELEASE_REQUIREMENT)
+    assert results[0].stdout.rstrip("\n").split("|") == [
+        "mailctl-install", installer.RELEASE_REQUIREMENT, str(source), installer.APP_NAME, ""]
+    assert "administrator's name and password" in capsys.readouterr().out
+
+    # Cancel, and no screen over SSH, whose own message blames the password. Then a failure of the script itself.
+    for stderr, told in (("execution error: User canceled. (-128)\n", "not over SSH"),
+                         ("execution error: The administrator user name or password was incorrect. (-60007)\n", "not over SSH"),
+                         ("execution error: ditto: No space left on device (1)\n", "no MailCTL files were changed")):
+        monkeypatch.setattr(installer.subprocess, "run", lambda argv, **kwargs: SimpleNamespace(returncode=1, stderr=stderr))
+        with pytest.raises(RuntimeError, match=told) as refused:
+            installer.install_protected_python(source, installer.RELEASE_REQUIREMENT)
+        assert "execution error" not in str(refused.value)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="needs codesign")

@@ -74,6 +74,12 @@ def register_mcp_command(sub: argparse._SubParsersAction) -> argparse.ArgumentPa
     install.add_argument("--dry-run", dest="dry_run", action="store_true")
     install.add_argument("--json", action="store_true")
     install.add_argument("--port", type=int, help=f"Loopback port for the Tailscale endpoint (default {HTTP_DEFAULT_PORT})")
+    install.add_argument(
+        "--https-port",
+        type=int,
+        metavar="PORT",
+        help="Port your other devices connect to over Tailscale, 1 to 65535. Without it, the port in use stays (443 at first)",
+    )
 
     uninstall = actions.add_parser(
         "uninstall",
@@ -201,10 +207,16 @@ def run_install(args: argparse.Namespace, json_mode: bool) -> int:
     clients = _requested_clients(args)
     dry_run = bool(getattr(args, "dry_run", False))
     port = getattr(args, "port", None)
+    https_port = getattr(args, "https_port", None)
+    if https_port is not None and not 1 <= https_port <= 65535:
+        return _usage_error("--https-port must be between 1 and 65535.", json_mode)
     if not clients:
         payload = install_detected(yes=bool(getattr(args, "yes", False)), dry_run=dry_run)
     else:
-        results = [install_client(client, yes=True, dry_run=dry_run, port=port) for client in clients]
+        results = [
+            install_client(client, yes=True, dry_run=dry_run, port=port, https_port=https_port)
+            for client in clients
+        ]
         payload = {
             "ok": all(item.get("ok") for item in results),
             "status": "ok" if all(item.get("ok") for item in results) else "error",
@@ -218,6 +230,8 @@ def run_install(args: argparse.Namespace, json_mode: bool) -> int:
     for item in payload.get("clients") or []:
         name = item.get("name") or item.get("client") or SERVER_NAME
         print(f"{name}: {'ok' if item.get('ok') else item.get('error') or 'failed'}")
+        for warning in item.get("warnings") or []:
+            print(f"  {warning}")
         if item.get("snippetText"):
             print(item["snippetText"], end="" if str(item["snippetText"]).endswith("\n") else "\n")
         elif item.get("note"):

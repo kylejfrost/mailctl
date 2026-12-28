@@ -95,6 +95,8 @@ def fake_host(monkeypatch):
                 raise broker.HostedBrokerError(
                     "message_not_found", f"no message {argv[1]}"
                 ) from None
+        if argv[0] == "signatures":
+            return {"signatures": [], "accounts": []}
         raise AssertionError(f"unexpected hosted read: {argv!r}")
 
     def mail_event(request, **_kwargs):

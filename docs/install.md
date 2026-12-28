@@ -6,7 +6,7 @@ MailCTL requires macOS 26 or later. It reads the mail Apple Mail has downloaded 
 
 Download `MailCTL-arm64.dmg` from [GitHub Releases](https://github.com/viticci/mailctl/releases), open it, and double-click **Install MailCTL**. The app opens Terminal to install the files and run guided setup. macOS may ask whether to open a downloaded app.
 
-The installer asks for your Mac password once, and says why before it asks: MailCTL brings its own copy of Python and puts it in `/Library/MailCTL`, where other apps cannot change it.
+The installer asks for your Mac password once, and says why before it asks: MailCTL brings its own copy of Python and puts it in `/Library/MailCTL`, where other apps cannot change it. On a standard account, macOS asks for an administrator's name and password in its own window instead. If nobody enters them, nothing is changed.
 
 Before it runs anything from the download, the installer checks the complete app signature, the MacStories Developer ID, and that Gatekeeper accepts the app. A failed check stops the installation. After the checks pass, it clears the download quarantine mark from the copy it installs, so macOS does not stop the host with a second "downloaded from the internet" question when it starts in the background. It does not fall back to a local build.
 
@@ -232,7 +232,7 @@ When you upgrade with the double-click installer, setup checks permissions and r
 
 The installer checks and stages the new app before it replaces anything. It keeps a record of the files it installed, refuses to replace one that changed since, and puts the previous version back if the new host does not start, or if you press Ctrl-C, close the Terminal window, or stop it with `kill`. The next install tidies any `.mailctl-stage-*` and `.mailctl-backup-*` folders an interrupted one left behind. One exception to "changed since": an installed app whose signature no longer verifies is replaced with the verified new copy, which is the repair `mailctl doctor` asks for.
 
-When the installer needs your Mac password, `sudo` runs a fixed script: it copies the app into a folder only root can open, checks that copy's signature (the MacStories Developer ID, or for your own build that exact build), and runs only the copy. Afterwards the installer runs `sudo -k`, so the password is not reused in that Terminal window.
+When the installer needs your Mac password, `sudo` runs a fixed script: it copies the app into a folder only root can open, checks that copy's signature (the MacStories Developer ID, or for your own build that exact build), and runs only the copy. Afterwards the installer runs `sudo -k`, so the password is not reused in that Terminal window. On a standard account, macOS's own window asks for an administrator and then runs the same script. That window needs this Mac's screen, so it doesn't work over SSH.
 
 `--dry-run` runs the checks and stops before installing Python, replacing files, or starting services. With `--from-source` it still builds, and from a checkout without `--prebuilt` it still downloads the release.
 

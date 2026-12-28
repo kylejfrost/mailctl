@@ -29,6 +29,7 @@ import errno
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import stat
@@ -38,6 +39,7 @@ import uuid
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from .atomic import write_private
 from .jsonutil import emit_error, emit_json
@@ -57,9 +59,11 @@ from .writes import (
 )
 
 DRAFT_VERBS = frozenset({"draft-create", "reply-draft", "forward-draft"})
-# Goes in every result whose draft has text. Mail puts text that arrives over
-# an Apple Event in a quote block, and no scripting command avoids it
-# (NOTES-FOR-BUILDERS.md D7). It is not a warning: the draft is complete.
+# Goes in every result whose draft has text, except with --open. Mail puts text
+# that arrives over an Apple Event in a quote block. Only its `mailto` command
+# does not, and that one leaves a window open and takes nothing but the
+# addresses, the subject and the text (NOTES-FOR-BUILDERS.md D7, D15).
+# It is not a warning: the draft is complete.
 BEFORE_SENDING = (
     "Apple Mail saved the text as a quotation, and some recipients will see it as one. To fix it before "
     "you send, open the draft in Mail, click in the text, choose Edit > Select All, then Format > Quote "
@@ -351,6 +355,10 @@ def _content_fingerprint(verb: str, request: dict[str, Any], attachments: list[d
     """
     draft = dict(request.get("draft") or {})
     draft.pop("attachments", None)
+    # Only a signature the caller named is part of the call. The default comes
+    # from Mail's settings, which can change between a call and its retry.
+    if not (draft.get("signature") or {}).get("asked"):
+        draft.pop("signature", None)
     shape = {
         "verb": verb,
         "draft": draft,
@@ -632,12 +640,86 @@ def _sending_account(token: str, accounts: dict[str, dict[str, Any]]) -> dict[st
             code="account_ambiguous",
         )
     row = named[0]
+    if row.get("enabled") is False:
+        raise WriteError(
+            f"Mail is turned off for the account {row.get('name') or token}, so Mail cannot write from it. "
+            "Turn Mail on for it in System Settings > Internet Accounts.",
+            code="account_off",
+        )
     if not row.get("addresses"):
         raise WriteError(
             f"The account {row.get('name') or token} has no address to write from.",
             code="account_has_no_address",
         )
     return account_fields(row, token)
+
+
+def _signature(asked: str | None, draft: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The signature the host should put in the draft, or None to leave Mail's own.
+
+    `draft` is a new message's, and None for a reply or a forward. Mail gives
+    those the signature of the account that answers. A new message made by
+    scripting gets one signature for every account instead, whichever was last
+    chosen in Mail's settings (NOTES-FOR-BUILDERS.md D14), so the account's own is
+    named here. An empty name means no signature.
+    """
+    from .broker import run_hosted
+
+    if asked is not None and asked.strip().casefold() == "none":
+        return {"name": "", "asked": True}
+    if asked is None and draft is None:
+        return None
+    listing = run_hosted(["signatures"])
+    signatures = [row for row in listing.get("signatures") or [] if row.get("name")]
+    if asked is not None:
+        found = [row for row in signatures if row["name"] == asked or row.get("id") == asked]
+        if not found:
+            names = ", ".join(str(row["name"]) for row in signatures) or "none"
+            raise WriteError(
+                f"Mail has no signature named {asked}. Its signatures: {names}.", code="signature_not_found"
+            )
+        if sum(row["name"] == found[0]["name"] for row in signatures) > 1:
+            raise WriteError(
+                f"Mail has more than one signature named {found[0]['name']}, and MailCTL can only name one. "
+                "Give each its own name in Mail > Settings > Signatures.",
+                code="signature_ambiguous",
+            )
+        return {"name": found[0]["name"], "asked": True}
+    names = {row.get("id"): row["name"] for row in signatures}
+
+    def default(account: dict[str, Any]) -> str:
+        """What Mail would put in. For a random or sequential choice, one of the account's at random."""
+        chosen = account.get("signature")
+        if account.get("choose") in {"random", "sequential"}:
+            chosen = random.choice(account.get("signatures") or [None])
+        return names.get(chosen) or ""
+
+    accounts = [row for row in listing.get("accounts") or [] if isinstance(row, dict)]
+    named = str(draft.get("accountId") or "").casefold()
+    for account in accounts:
+        if named and str(account.get("id")).casefold() == named:
+            return {"name": default(account)}
+    # Mail picks the account, so the host reads the sender Mail wrote.
+    return {
+        "byAddress": {
+            str(address).casefold(): default(account)
+            for account in accounts
+            for address in account.get("addresses") or []
+        }
+    }
+
+
+def _mailto(draft: dict[str, Any]) -> str:
+    """The `mailto:` link Mail opens as a new message (RFC 6068): UTF-8, percent-encoded, CRLF line ends."""
+    def line(addresses: list[str]) -> str:
+        # Mail takes a name in quotation marks literally, marks and all, so a
+        # name that needs them (one with a comma) is left out of its address.
+        return ", ".join(parseaddr(item)[1] if '"' in item else item for item in addresses)
+
+    fields = [(key, line(draft[key])) for key in ("cc", "bcc")]
+    fields += [("subject", draft["subject"]), ("body", re.sub(r"\r\n|\r|\n", "\r\n", draft["body"]))]
+    query = "&".join(f"{key}={quote(value, safe='')}" for key, value in fields if value)
+    return "mailto:" + quote(line(draft["to"]), safe="@") + (f"?{query}" if query else "")
 
 
 def _body(args: argparse.Namespace) -> str | None:
@@ -712,6 +794,20 @@ def build_request(verb: str, args: argparse.Namespace) -> tuple[dict[str, Any], 
             "body": fields["body"] or "",
             **(_sending_account(fields["account"], accounts) if fields["account"] else {"account": ""}),
         }
+        if getattr(args, "open", False):
+            for given, option in (
+                (fields["account"], "--account"),
+                (getattr(args, "signature", None), "--signature"),
+                (getattr(args, "attach", None), "--attach"),
+            ):
+                if given:
+                    raise WriteError(
+                        f"--open does not take {option}: Mail makes the message, and a script can no longer "
+                        "change it. Set that in the window, or leave out --open."
+                    )
+            draft["mailto"] = _mailto(draft)
+            return {"verb": verb, "draft": draft}, context
+        draft["signature"] = _signature(getattr(args, "signature", None), draft)
         return {"verb": verb, "draft": draft}, context
 
     # The one lookup of the source. Its text, its attachments and the Apple
@@ -748,6 +844,9 @@ def build_request(verb: str, args: argparse.Namespace) -> tuple[dict[str, Any], 
     own = {str(address).casefold() for row in accounts.values() for address in row.get("addresses") or []}
     own.update(delivered_to(headers))
     draft = {"to": to, "cc": cc, "bcc": bcc, "content": compose_text(verb, body, headers, original)}
+    signature = _signature(getattr(args, "signature", None), None)
+    if signature:
+        draft["signature"] = signature
     if verb == "reply-draft":
         draft["replyAll"] = bool(getattr(args, "all", False))
         if draft["replyAll"]:
@@ -868,7 +967,12 @@ def _print_human(payload: dict[str, Any]) -> None:
     mark = "ok  " if payload.get("verified") else "??  "
     if payload.get("replayed"):
         mark, state = "==  ", "already made by this request id"
-    print(f"{mark}draft saved in {clean(where)} ({state})  {clean(payload.get('subject') or '')}".rstrip())
+    if payload.get("openInMail"):
+        print(f"{mark}message open in Mail  {clean(payload.get('subject') or '')}".rstrip())
+    else:
+        print(f"{mark}draft saved in {clean(where)} ({state})  {clean(payload.get('subject') or '')}".rstrip())
+    if payload.get("signature"):
+        print(f"      signature: {clean(payload['signature'])}")
     for row in payload.get("attachments") or []:
         print(f"      + {clean(str(row.get('name')))}  {row.get('bytes')} bytes")
     for line in payload.get("warnings") or []:
@@ -917,7 +1021,7 @@ def run_draft(verb: str, args: argparse.Namespace, *, json_mode: bool) -> int:
         if staged:
             request["draft"]["attachments"] = [row["path"] for row in staged]
         has_text = request["draft"].get("body") or request["draft"].get("content")
-        advice = {"beforeSending": BEFORE_SENDING} if has_text else {}
+        advice = {"beforeSending": BEFORE_SENDING} if has_text and "mailto" not in request["draft"] else {}
         if request_id:
             summary = {"verb": verb, "subject": request["draft"].get("subject")}
             answered = source_identity(context["source"]) if context.get("source") else None

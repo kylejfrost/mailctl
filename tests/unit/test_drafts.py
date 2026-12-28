@@ -33,6 +33,18 @@ ACCOUNTS = {
     ]
 }
 
+SIGNATURES = {
+    "signatures": [{"id": "S1", "name": "Home"}, {"id": "S2", "name": "Office"}, {"id": "S3", "name": "Twin"},
+                   {"id": "S4", "name": "Twin"}],
+    "accounts": [
+        {"id": ICLOUD, "addresses": ["me@icloud.example"], "signatures": [], "choose": "none", "signature": None},
+        {"id": "WORK", "addresses": ["Me@work.example"], "signatures": ["S1", "S2"], "choose": "selected",
+         "signature": "S2"},
+        {"id": "WORK2", "addresses": ["other@work.example"], "signatures": ["S1"], "choose": "random",
+         "signature": None},
+    ],
+}
+
 SOURCE_HEADERS = {
     "From": "Ada <ada@example.test>",
     "To": "alias@me.example",
@@ -70,6 +82,8 @@ def host(monkeypatch, tmp_path):
     def run_hosted(argv, **_kwargs):
         if argv[0] == "accounts":
             return ACCOUNTS
+        if argv[0] == "signatures":
+            return SIGNATURES
         if argv[0] == "info":
             if argv[1] not in state["info"]:
                 raise broker.HostedBrokerError("message_not_found", f"no message {argv[1]}")
@@ -126,7 +140,7 @@ def call(verb: str, **kwargs) -> tuple[int, dict]:
     defaults = {
         "to": None, "cc": None, "bcc": None, "subject": None, "body": None, "body_file": None,
         "account": None, "attach": None, "request_id": None, "template": None, "var": None,
-        "id": None, "all": False, "json": True,
+        "id": None, "all": False, "json": True, "signature": None, "open": False,
     }
     defaults.update(kwargs)
     out, err = io.StringIO(), io.StringIO()
@@ -374,6 +388,61 @@ def test_a_result_recorded_before_the_advice_existed_replays_with_it(host):
 def test_a_draft_without_text_has_nothing_to_unquote(host):
     _, saved = call("draft-create", to=["ada@example.test"], subject="Hi")
     assert "beforeSending" not in saved
+
+
+def test_a_new_draft_gets_the_signature_of_its_account(host):
+    """Mail gives every scripted message one signature, whichever account it is from (#7)."""
+    new = {"to": ["ada@example.test"], "subject": "Hi"}
+    call("draft-create", account="me@work.example", **new)
+    call("draft-create", account="iCloud", **new)
+    call("draft-create", **new)
+    call("reply-draft", id="11")
+    asked = [event["draft"].get("signature") for event in host["events"]]
+    assert asked[0] == {"name": "Office"}
+    assert asked[1] == {"name": ""}
+    # Mail picks the account, so the host is told what goes with each address.
+    assert asked[2] == {"byAddress": {"me@icloud.example": "", "me@work.example": "Office", "other@work.example": "Home"}}
+    # Mail already gives a reply the right one.
+    assert asked[3] is None
+
+
+@pytest.mark.parametrize(
+    ("verb", "fields"),
+    [("draft-create", {"to": ["a@example.test"]}), ("reply-draft", {"id": "11"}),
+     ("forward-draft", {"id": "11", "to": ["a@example.test"]})],
+)
+def test_a_signature_can_be_named_or_left_out(host, verb, fields):
+    for given, sent in (("Office", "Office"), ("S1", "Home"), ("none", "")):
+        call(verb, signature=given, **fields)
+        assert host["events"][-1]["draft"]["signature"] == {"name": sent, "asked": True}
+    made = len(host["events"])
+    for given, code in (("Nope", "signature_not_found"), ("Twin", "signature_ambiguous")):
+        status, refused = call(verb, signature=given, **fields)
+        assert status == 2 and refused["code"] == code
+    assert len(host["events"]) == made
+
+
+def test_a_changed_signature_setting_does_not_change_which_call_it_is(host, monkeypatch):
+    fields = {"to": ["ada@example.test"], "subject": "Hi", "account": "me@work.example", "request_id": "r-1"}
+    call("draft-create", **fields)
+    monkeypatch.setitem(SIGNATURES["accounts"][1], "signature", "S1")
+    assert call("draft-create", **fields)[1]["replayed"] is True
+    assert call("draft-create", signature="Home", **fields)[1]["code"] == "request_id_reused"
+
+
+def test_open_hands_mail_a_mailto_link_and_nothing_a_script_cannot_set(host):
+    host["reply"] = {"status": "ok", "created": True, "openInMail": True, "verified": True, "subject": "a&b=c"}
+    _, opened = call("draft-create", to=["Ada <ada@example.test>", "bob@example.test"], cc=['"Doe, Jo" <c@example.test>'],
+                     subject="a&b=c", body="Caffè ✅\n\n100% <b>", open=True)
+    assert host["events"][0]["draft"]["mailto"] == (
+        "mailto:Ada%20%3Cada@example.test%3E%2C%20bob@example.test?cc=c%40example.test&subject=a%26b%3Dc"
+        "&body=Caff%C3%A8%20%E2%9C%85%0D%0A%0D%0A100%25%20%3Cb%3E"
+    )
+    assert "beforeSending" not in opened and "signature" not in host["events"][0]["draft"]
+    for extra in ({"account": "iCloud"}, {"signature": "none"}, {"attach": ["/x"]}):
+        status, refused = call("draft-create", to=["a@example.test"], open=True, **extra)
+        assert status == 2 and "--open does not take" in refused["message"]
+    assert len(host["events"]) == 1
 
 
 def test_a_request_id_is_not_reused_for_a_different_draft(host):

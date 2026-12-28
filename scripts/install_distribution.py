@@ -44,7 +44,7 @@ RELEASE_REQUIREMENT = (
     f'=identifier "{BUNDLE_ID}" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
     'and certificate leaf[subject.OU] = "4W35M4UN6R"'
 )
-# Run by sudo as root. It copies the app into a folder only root can open,
+# Run as root, by sudo or by macOS's administrator dialog. It copies the app into a folder only root can open,
 # checks the copy against the pinned requirement, and runs the copy, so root
 # never runs a file the user's processes can change. The requirement ($1), the
 # source app ($2), and the app's name ($3) are arguments, never script text.
@@ -56,6 +56,17 @@ trap 'exit 1' HUP INT TERM
 /usr/bin/codesign --verify --deep --strict -R "$1" "$work/$3"
 "$work/$3/Contents/MacOS/MailCTL Capability Host" --install-python-runtime
 """
+# How an account that is not an administrator runs it: macOS shows its own dialog
+# for an administrator's name and password, and no password reaches MailCTL. The
+# text is fixed. The script and its arguments arrive as argv, quoted for the shell here.
+ADMINISTRATOR_DIALOG = """on run argv
+  set command to "/bin/sh -c " & quoted form of item 1 of argv & " mailctl-install " & quoted form of item 2 of argv & " " & quoted form of item 3 of argv & " " & quoted form of item 4 of argv
+  do shell script command with prompt "MailCTL needs an administrator to install its protected copy of Python." with administrator privileges
+end run
+"""
+# What osascript ends with when nobody signed in as an administrator: Cancel, a wrong
+# name or password, or no screen to ask on (over SSH). Then nothing ran as root.
+NOT_AUTHORIZED = re.compile(r"\((?:-128|-600\d\d)\)\s*$")
 
 
 class Interrupted(RuntimeError):
@@ -370,14 +381,35 @@ def root_install_argv(source, requirement):
     return ["/usr/bin/sudo", "/bin/sh", "-c", ROOT_INSTALL_SCRIPT, "mailctl-install", requirement, str(source), APP_NAME]
 
 
-def install_protected_python(source, requirement):
-    """Install the app's Python under /Library/MailCTL, asking for the password only when it is new."""
-    # As the user, this only learns whether root is needed (exit 77).
+def is_administrator():
+    """Whether this account can use sudo. Asked of macOS, never learned from a refused sudo."""
+    user = pwd.getpwuid(os.getuid()).pw_name
+    return run("/usr/sbin/dseditgroup", "-o", "checkmember", "-m", user, "admin", check=False).returncode == 0
+
+
+def needs_protected_python(source):
+    """Whether root has to install the app's Python. As the user, the host only looks (exit 77)."""
     runtime = run(source / "Contents/MacOS/MailCTL Capability Host", "--install-python-runtime", check=False)
-    if runtime.returncode == 0:
-        return
-    if runtime.returncode != 77:
+    if runtime.returncode not in (0, 77):
         raise RuntimeError(runtime.stderr.strip() or "Protected Python verification failed")
+    return runtime.returncode == 77
+
+
+def install_protected_python(source, requirement):
+    """Install the app's Python under /Library/MailCTL, asking for a password only when it is new."""
+    if not needs_protected_python(source):
+        return
+    if not is_administrator():
+        print("This account isn't an administrator, so macOS will ask for an administrator's name and password, "
+              "once, to install MailCTL's protected Python. Everything else is installed for this account only.", flush=True)
+        asked = subprocess.run(["/usr/bin/osascript", "-", ROOT_INSTALL_SCRIPT, requirement, str(source), APP_NAME],
+                               input=ADMINISTRATOR_DIALOG, capture_output=True, text=True)
+        if asked.returncode and NOT_AUTHORIZED.search(asked.stderr):
+            raise RuntimeError("Nothing was changed. MailCTL's protected Python needs an administrator. Run the installer "
+                               "again on this Mac's own screen, not over SSH, and enter an administrator's name and password.")
+        if asked.returncode:
+            raise RuntimeError("Installing the protected Python failed; no MailCTL files were changed")
+        return
     print("This version brings its own copy of Python. Installing it in /Library/MailCTL, "
           "where other apps cannot change it, needs your Mac password.", flush=True)
     try:
@@ -696,6 +728,9 @@ def install(args):
     for note in notes:
         print(note)
     if args.dry_run:
+        if needs_protected_python(source):
+            print("The install would ask for your Mac password, once." if is_administrator() else
+                  "This account isn't an administrator, so the install would ask for an administrator's name and password, once.")
         print("Verified. No files or services changed.")
         return
     install_protected_python(source, requirement)

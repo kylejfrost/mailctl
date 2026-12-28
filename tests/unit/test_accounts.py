@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import sqlite3
+
 import pytest
 
 from mailctl.engine.accounts import (
@@ -10,6 +13,9 @@ from mailctl.engine.accounts import (
     match_mailboxes,
     unarchive_keyed,
 )
+from mailctl.engine.errors import EngineError, UsageError
+from mailctl.engine.load import loaded_commands
+from mailctl.engine.registry import COMMANDS
 from mailctl.engine.store import EnvelopeStore
 from tests.unit.conftest import (
     ACCOUNT_UUID,
@@ -18,6 +24,7 @@ from tests.unit.conftest import (
     ICLOUD_IMAP_UUID,
     ICLOUD_PARENT_UUID,
     LOCAL_UUID,
+    make_keyed_archive,
 )
 
 
@@ -378,3 +385,64 @@ def test_a_folder_named_like_a_translated_inbox_is_not_one_on_imap(mail_env):
     _accounts, mailboxes = _directory(mail_env)
     roles = {box.path: box.role for box in mailboxes if box.account_id == imap}
     assert roles == {"INBOX": "inbox", "Postvak IN": None, "Archive": "archive", "Archiveren": None}
+
+
+def _mail_switches(*on: int) -> None:
+    """Turn Mail on for these accounts (Z_PK) in the test's Accounts4, and off for the rest.
+
+    1 is an IMAP account of its own, 3 the iCloud account above 4, and 5 the Google account above 6.
+    """
+    conn = sqlite3.connect(os.environ["MAILCTL_ACCOUNTS_DB"])
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS ZDATACLASS (Z_PK INTEGER PRIMARY KEY, ZNAME BLOB);
+        CREATE TABLE IF NOT EXISTS Z_2ENABLEDDATACLASSES (Z_2ENABLEDACCOUNTS INTEGER, Z_7ENABLEDDATACLASSES INTEGER);
+        DELETE FROM ZDATACLASS;
+        DELETE FROM Z_2ENABLEDDATACLASSES;
+        """
+    )
+    for pk, name in ((17, "com.apple.Dataclass.Mail"), (18, "com.apple.Dataclass.Notes")):
+        conn.execute("INSERT INTO ZDATACLASS VALUES (?, ?)", (pk, make_keyed_archive(name)))
+    # Notes is on everywhere: only the Mail switch counts.
+    conn.executemany("INSERT INTO Z_2ENABLEDDATACLASSES VALUES (?, 18)", [(pk,) for pk in range(1, 7)])
+    conn.executemany("INSERT INTO Z_2ENABLEDDATACLASSES VALUES (?, 17)", [(pk,) for pk in on])
+    conn.commit()
+    conn.close()
+
+
+def _command(name: str, *argv: str):
+    loaded_commands()
+    return COMMANDS[name]([name, *argv])
+
+
+def test_an_account_with_mail_turned_off_is_hidden_like_in_mail(mail_env):
+    """Mail leaves its messages in the index, so `inbox` listed mail from the day it was turned off (#6)."""
+    before = _command("inbox")["messages"]
+    total = _command("stats")["messages"]["total"]
+    assert before
+
+    _mail_switches(3, 5)
+    assert _command("inbox")["messages"] == []
+    assert _command("primary")["messages"] == []
+    assert _command("search", "is:unread")["messages"] == []
+    assert _command("stats")["messages"]["total"] < total
+    with pytest.raises(EngineError) as missing:
+        _command("show", str(before[0]["id"]))
+    assert missing.value.code == "not_found"
+    enabled = {row["id"]: row["enabled"] for row in _command("accounts")["accounts"]}
+    assert enabled[ACCOUNT_UUID] is False
+    # The switch is on the account above these two, and On My Mac has none.
+    assert enabled[ICLOUD_IMAP_UUID] and enabled[GOOGLE_IMAP_UUID] and enabled[LOCAL_UUID]
+    for name in ("inbox", "recent"):
+        with pytest.raises(UsageError) as off:
+            _command(name, "--account", ACCOUNT_UUID)
+        assert off.value.code == "account_off"
+
+    _mail_switches(1, 3, 5)
+    assert _command("inbox")["messages"] == before
+
+
+def test_no_account_is_hidden_when_the_switches_say_nothing(mail_env):
+    before = _command("inbox")["messages"]
+    _mail_switches()
+    assert _command("inbox")["messages"] == before

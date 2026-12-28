@@ -260,10 +260,11 @@ func sealStagedRuntime(_ root: URL, entries: [String: [String: Any]], owner: uid
         default: throw refuse()
         }
         guard onDisk == type, lchown(path, owner, group) == 0 else { throw refuse() }
-        if type != "symlink" {
-            let mode: mode_t = type == "directory" || entry["executable"] as? Bool == true ? 0o755 : 0o644
-            guard fchmodat(AT_FDCWD, path, mode, AT_SYMLINK_NOFOLLOW) == 0 else { throw refuse() }
-        }
+        // A symlink's own mode counts on macOS: reading where it leads takes
+        // read permission. Root's umask makes it private when macOS's
+        // administrator dialog runs the install, so it is set like the rest.
+        let mode: mode_t = type != "file" || entry["executable"] as? Bool == true ? 0o755 : 0o644
+        guard fchmodat(AT_FDCWD, path, mode, AT_SYMLINK_NOFOLLOW) == 0 else { throw refuse() }
     }
 }
 

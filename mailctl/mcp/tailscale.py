@@ -35,6 +35,8 @@ from .uploads import UploadStore
 
 TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download/mac"
 MOUNT_PATH = f"/{SERVER_NAME}"
+# The tailnet port MailCTL is served on, unless `--https-port` chose another.
+HTTPS_DEFAULT_PORT = 443
 CLIENT_ID = "tailscale"
 CLIENT_NAME = "Your other devices (Tailscale)"
 STATUS_LIMIT = 1024 * 1024
@@ -149,8 +151,31 @@ def _serve_status() -> dict | None:
     return _bounded_json(proc)
 
 
-def mount_target(path: str, *, status: dict | None = None) -> str | None:
-    """Return the loopback target mounted at ``path`` on port 443, or None."""
+def https_port(config: dict[str, Any] | None) -> int:
+    """The tailnet port recorded for MailCTL. A config from before `--https-port` has none: 443."""
+    tailscale = config.get("tailscale") if isinstance(config, dict) else None
+    port = tailscale.get("httpsPort") if isinstance(tailscale, dict) else None
+    valid = isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+    return port if valid else HTTPS_DEFAULT_PORT
+
+
+def _served_by(handler: Any) -> str | None:
+    """What one Serve handler serves: a proxy's own target, or words for any other kind."""
+    if not isinstance(handler, dict) or not any(handler.values()):
+        return None
+    if isinstance(handler.get("Proxy"), str) and handler["Proxy"]:
+        return handler["Proxy"]
+    if isinstance(handler.get("Path"), str) and handler["Path"]:
+        return f"files from {handler['Path']}"
+    return "static text" if handler.get("Text") else "something else"
+
+
+def mount_target(path: str, *, status: dict | None = None, https: int = HTTPS_DEFAULT_PORT) -> str | None:
+    """What is mounted at ``path`` on the tailnet port ``https``, or None when the path is free.
+
+    A proxy comes back as its target. A folder or a text comes back as words,
+    which never equal MailCTL's target, so it is refused and left alone.
+    """
 
     payload = status if status is not None else (_serve_status() or {})
     web = payload.get("Web")
@@ -160,26 +185,27 @@ def mount_target(path: str, *, status: dict | None = None) -> str | None:
         if not isinstance(key, str) or not isinstance(value, dict):
             continue
         _, separator, raw_port = key.rpartition(":")
-        if separator and raw_port != "443":
+        if (raw_port if separator else str(HTTPS_DEFAULT_PORT)) != str(https):
             continue
         handlers = value.get("Handlers")
-        handler = handlers.get(path) if isinstance(handlers, dict) else None
-        proxy = handler.get("Proxy") if isinstance(handler, dict) else None
-        if isinstance(proxy, str):
-            return proxy
+        served = _served_by(handlers.get(path)) if isinstance(handlers, dict) else None
+        if served:
+            return served
     return None
 
 
-FUNNEL_ERROR = (
-    "Tailscale Funnel is on for port 443 on this Mac, so whatever is served there is on the "
-    "public internet. MailCTL serves only to your own devices, and setting it up on that port "
-    "would also turn Funnel off for the service that uses it, so nothing was changed. Turn "
-    "Funnel off for port 443 (`tailscale funnel status` shows it), then rerun."
-)
+def funnel_error(https: int) -> str:
+    return (
+        f"Tailscale Funnel is on for port {https} on this Mac, so whatever is served there is on the "
+        "public internet. MailCTL serves only to your own devices, and setting it up on that port "
+        "would also turn Funnel off for the service that uses it, so nothing was changed. Turn "
+        f"Funnel off for port {https} (`tailscale funnel status` shows it), or choose another port "
+        "with --https-port, then rerun."
+    )
 
 
-def funnel_on(status: dict | None) -> bool:
-    """Whether Tailscale Funnel is on for port 443, from `tailscale serve status --json`.
+def funnel_on(status: dict | None, https: int = HTTPS_DEFAULT_PORT) -> bool:
+    """Whether Tailscale Funnel is on for the port ``https``, from `tailscale serve status --json`.
 
     Funnel is set per host and port (`AllowFunnel: {"<host>:443": true}`). With
     it on, /mailctl is reachable from the internet with only the token in front.
@@ -188,13 +214,15 @@ def funnel_on(status: dict | None) -> bool:
     if not isinstance(allow, dict):
         return False
     return any(
-        value is True and isinstance(key, str) and key.rpartition(":")[2] == "443"
+        value is True and isinstance(key, str) and key.rpartition(":")[2] == str(https)
         for key, value in allow.items()
     )
 
 
-def publish_path(*, path: str, target: str, previous: str | None = None) -> None:
-    """Mount a loopback target at ``path`` on the tailnet's HTTPS port 443.
+def publish_path(
+    *, path: str, target: str, previous: str | None = None, https: int = HTTPS_DEFAULT_PORT
+) -> None:
+    """Mount a loopback target at ``path`` on the tailnet's HTTPS port ``https``.
 
     Serve only. Funnel is never used, and a port where Funnel is on is refused.
     `previous` is MailCTL's own target before a port change, which it may replace.
@@ -207,17 +235,22 @@ def publish_path(*, path: str, target: str, previous: str | None = None) -> None
         raise TailnetError(f"invalid mount path: {path!r}")
     if not tailscale_path():
         raise TailnetError("Tailscale is not installed; install it from " + TAILSCALE_DOWNLOAD_URL)
-    current = _serve_status() or {}
-    if funnel_on(current):
-        raise TailnetError(FUNNEL_ERROR)
-    existing = mount_target(path, status=current)
+    current = _serve_status()
+    if current is None:
+        raise TailnetError(
+            f"Tailscale did not say what it serves, so MailCTL cannot tell whether {path} is free. "
+            "Nothing was changed. Run `tailscale serve status`, then rerun."
+        )
+    if funnel_on(current, https):
+        raise TailnetError(funnel_error(https))
+    existing = mount_target(path, status=current, https=https)
     if existing and existing.rstrip("/") not in (target.rstrip("/"), previous):
         raise TailnetError(
             f"{path} on the tailnet already serves {existing}; clear it with "
-            f"'tailscale serve --https=443 --set-path={path} off'"
+            f"'tailscale serve --https={https} --set-path={path} off', or choose another port with --https-port"
         )
     proc = _run(
-        ["serve", "--bg", "--yes", "--https=443", f"--set-path={path}", target],
+        ["serve", "--bg", "--yes", f"--https={https}", f"--set-path={path}", target],
         timeout=SERVE_TIMEOUT,
     )
     if proc is None:
@@ -233,12 +266,12 @@ def publish_path(*, path: str, target: str, previous: str | None = None) -> None
         raise TailnetError(f"could not configure Tailscale Serve: {detail}")
 
 
-def withdraw_path(*, path: str) -> None:
+def withdraw_path(*, path: str, https: int = HTTPS_DEFAULT_PORT) -> None:
     """Remove a path mount. Best effort: teardown must never raise."""
 
     if not path.startswith("/") or len(path) < 2:
         return
-    _run(["serve", "--yes", "--https=443", f"--set-path={path}", "off"], timeout=WITHDRAW_TIMEOUT)
+    _run(["serve", "--yes", f"--https={https}", f"--set-path={path}", "off"], timeout=WITHDRAW_TIMEOUT)
 
 
 def _target(config: dict[str, Any]) -> str:
@@ -249,11 +282,17 @@ def tailscale_url(config: dict[str, Any] | None) -> str | None:
     tailscale = config.get("tailscale") if isinstance(config, dict) and isinstance(config.get("tailscale"), dict) else None
     if not tailscale or not tailscale.get("hostname"):
         return None
-    return f"https://{tailscale['hostname']}{tailscale.get('path') or MOUNT_PATH}"
+    https = https_port(config)
+    shown = "" if https == HTTPS_DEFAULT_PORT else f":{https}"
+    return f"https://{tailscale['hostname']}{shown}{tailscale.get('path') or MOUNT_PATH}"
 
 
-def install(launcher: Path, *, port: int | None = None) -> dict[str, Any]:
-    """Expose the MCP server to the tailnet: token, LaunchAgent, and Serve mount."""
+def install(launcher: Path, *, port: int | None = None, https: int | None = None) -> dict[str, Any]:
+    """Expose the MCP server to the tailnet: token, LaunchAgent, and Serve mount.
+
+    `port` is the loopback port and `https` the one other devices connect to.
+    Without them, the ports in use stay, so an upgrade changes neither.
+    """
 
     status = tailscale_status()
     entry: dict[str, Any] = {"client": CLIENT_ID, "name": CLIENT_NAME, "strategy": CLIENT_ID}
@@ -271,17 +310,23 @@ def install(launcher: Path, *, port: int | None = None) -> dict[str, Any]:
             "ok": False,
             "error": "This tailnet has no HTTPS certificate for this Mac. Enable MagicDNS and HTTPS certificates in the Tailscale admin console (DNS page), then rerun.",
         }
-    if funnel_on(_serve_status()):
-        return {**entry, "ok": False, "error": FUNNEL_ERROR}
     saved = load_http_config() or {}
+    old_https = https_port(saved)
+    new_https = https or old_https
+    if funnel_on(_serve_status(), new_https):
+        return {**entry, "ok": False, "error": funnel_error(new_https)}
     previous = _target(saved) if saved.get("tailscale") else None
     config = ensure_http_config(port=port)
     config["tailscale"] = {"hostname": status["dnsName"], "ips": status["ips"], "path": MOUNT_PATH}
+    # Written only when it is not 443, so an older MailCTL reads the same config as before.
+    if new_https != HTTPS_DEFAULT_PORT:
+        config["tailscale"]["httpsPort"] = new_https
     save_http_config(config)
 
     def keep_old_port() -> None:
-        # The mount still points at the old port, so go on serving there.
-        if previous and previous != _target(config) and mount_target(MOUNT_PATH) != _target(config):
+        # The old mount still points at the old port, so go on serving there.
+        moved = previous and (previous != _target(config) or old_https != new_https)
+        if moved and mount_target(MOUNT_PATH, https=new_https) != _target(config):
             save_http_config(saved)
             install_http_agent(launcher)
 
@@ -309,17 +354,38 @@ def install(launcher: Path, *, port: int | None = None) -> dict[str, Any]:
             "agent": agent,
         }
     try:
-        publish_path(path=MOUNT_PATH, target=_target(config), previous=previous)
+        publish_path(
+            path=MOUNT_PATH,
+            target=_target(config),
+            previous=previous if old_https == new_https else None,
+            https=new_https,
+        )
     except TailnetError as exc:
         keep_old_port()
         return {**entry, "ok": False, "error": str(exc), "agent": agent}
+    # The new address works, so the old one goes, if it is still MailCTL's own.
+    warnings: list[str] = []
+    now = _serve_status() if previous and old_https != new_https else None
+    if (
+        mount_target(MOUNT_PATH, status=now or {}, https=new_https) == _target(config)
+        and mount_target(MOUNT_PATH, status=now or {}, https=old_https) == previous
+    ):
+        withdraw_path(path=MOUNT_PATH, https=old_https)
+        left = _serve_status()
+        if left is None or mount_target(MOUNT_PATH, status=left, https=old_https) == previous:
+            warnings.append(
+                f"Tailscale may still serve {MOUNT_PATH} on port {old_https} too. To remove it, run "
+                f"`tailscale serve --https={old_https} --set-path={MOUNT_PATH} off`."
+            )
     return {
         **entry,
+        **({"warnings": warnings} if warnings else {}),
         "ok": True,
         "error": None,
         "verified": True,
         "url": tailscale_url(config),
         "port": config["port"],
+        "httpsPort": new_https,
         "health": health,
         "agent": agent,
         "snippets": remote_snippets(config),
@@ -350,15 +416,16 @@ def remove() -> dict[str, Any]:
         unknown = {**entry, "ok": False, "changed": False,
                    "error": f"Tailscale did not say whether it still serves {MOUNT_PATH}." + retry}
         before = _serve_status()
+        https = https_port(config)
         if before is None and config.get("tailscale"):
             return unknown
-        if mount_target(MOUNT_PATH, status=before or {}) == _target(config):
-            withdraw_path(path=MOUNT_PATH)
+        if mount_target(MOUNT_PATH, status=before or {}, https=https) == _target(config):
+            withdraw_path(path=MOUNT_PATH, https=https)
             withdrawn = True
             after = _serve_status()
             if after is None:
                 return unknown
-            if mount_target(MOUNT_PATH, status=after) == _target(config):
+            if mount_target(MOUNT_PATH, status=after, https=https) == _target(config):
                 # The service keeps running: stopped, it would free a port
                 # the tailnet still forwards to.
                 return {**entry, "ok": False, "changed": False,
@@ -393,13 +460,15 @@ def overview() -> dict[str, Any]:
         "configured": configured,
         "url": tailscale_url(config),
         "port": config.get("port") if config else None,
+        "httpsPort": https_port(config),
     }
     if configured and config is not None:
         agent = http_agent_status()
         serve = _serve_status() if status["installed"] else None
-        served = bool(status["installed"]) and mount_target(MOUNT_PATH, status=serve or {}) == _target(config)
-        # Funnel on 443 puts /mailctl on the public internet: a failure, however well it serves.
-        funnel = funnel_on(serve)
+        https = https_port(config)
+        served = bool(status["installed"]) and mount_target(MOUNT_PATH, status=serve or {}, https=https) == _target(config)
+        # Funnel on that port puts /mailctl on the public internet: a failure, however well it serves.
+        funnel = funnel_on(serve, https)
         health = http_health(config)
         result.update(
             agentRunning=agent["running"],
@@ -479,9 +548,10 @@ def state_text(view: dict[str, Any]) -> str:
         return "Tailscale not installed"
     if view.get("configured"):
         if view.get("funnel"):
+            https = view.get("httpsPort") or HTTPS_DEFAULT_PORT
             return (
-                "PUBLIC: Tailscale Funnel is on for port 443, so /mailctl is reachable from the "
-                "internet with only the token in front of it. Turn Funnel off for port 443 "
+                f"PUBLIC: Tailscale Funnel is on for port {https}, so /mailctl is reachable from the "
+                f"internet with only the token in front of it. Turn Funnel off for port {https} "
                 "(`tailscale funnel status` shows it), or run `mailctl mcp uninstall tailscale`"
             )
         if view.get("active"):

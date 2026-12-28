@@ -46,12 +46,14 @@ from .plists import (
     mailbox_category_last_seen,
     mail_data_dir,
     plist_path,
+    signature_choices,
     read_mail_prefs,
     read_plist_if_present,
 )
 from .registry import register
+from ..paths import accounts_db_path, mail_preferences_path
 from ..paths import mail_root as _mail_root
-from .accounts import inbox_warnings, load_directory, match_account, match_mailboxes, unknown_mailbox
+from .accounts import LOCAL_TYPE, MAIL_STORE_TYPES, inbox_warnings, load_accounts_db, load_directory, match_account, match_mailboxes, unknown_mailbox
 from .locator import locate_emlx
 from .rows import message_row, thread_row
 from .store import EnvelopeStore, open_store as _open_store
@@ -743,9 +745,30 @@ def cmd_signatures(argv: list[str]) -> dict[str, Any]:
         for path in sorted(sig_dir.glob("*.mailsignature")):
             files.append((path.name, path.read_text(encoding="utf-8", errors="replace")))
     items = decode_signatures(all_sigs, files, include_body=bool(args.body))
+    accounts = [
+        account
+        for account in load_accounts_db(accounts_db_path())[0]
+        if account.enabled and account.type in MAIL_STORE_TYPES and account.type != LOCAL_TYPE
+    ]
+    preferences = mail_preferences_path()
+    choices = signature_choices(
+        [account.id for account in accounts],
+        read_plist_if_present(sig_dir / "AccountsMap.plist"),
+        read_plist_if_present(preferences) if preferences else None,
+    )
+    for item in items:
+        item["accounts"] = [
+            {"id": account.id, "name": account.name}
+            for account in accounts
+            if item["id"] in choices[account.id]["signatures"]
+        ]
     return {
         "status": "ok",
         "count": len(items),
         "signatures": items,
+        "accounts": [
+            {"id": account.id, "name": account.name, "addresses": list(account.addresses), **choices[account.id]}
+            for account in accounts
+        ],
         "meta": _plist_meta(root),
     }

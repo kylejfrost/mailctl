@@ -558,7 +558,7 @@ def build(*, for_agent: bool = False) -> dict[str, Any]:
                 "mcp_tailscale",
                 "fail",
                 tailscale_state_text(tail),
-                "Turn Tailscale Funnel off for port 443 (`tailscale funnel status` shows it), "
+                f"Turn Tailscale Funnel off for port {tail.get('httpsPort') or 443} (`tailscale funnel status` shows it), "
                 "or run `mailctl mcp uninstall tailscale`.",
             )
         elif tail.get("configured") and not tail.get("active"):

@@ -103,6 +103,17 @@ def accounts_db_path() -> Path:
     return home() / "Library" / "Accounts" / "Accounts4.sqlite"
 
 
+def mail_preferences_path() -> Path | None:
+    """Mail's own settings file, or None when MailCTL may not read it.
+
+    It is in Mail's container, which macOS guards apart from the mail store. The
+    Capability Host names it here only once it knows it may read there
+    (PythonRunner.swift), so a read never makes macOS ask about another app's data.
+    """
+    named = os.environ.get("MAILCTL_MAIL_PREFERENCES", "").strip()
+    return Path(named).expanduser() if named else None
+
+
 def ensure_private_dir(path: Path, mode: int = 0o700) -> Path:
     """Create `path` if needed and make it private.
 

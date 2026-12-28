@@ -303,7 +303,12 @@ way.
   fix it.
 - Mail saves a draft's text as a quotation, and some recipients see it as one.
   When the result has `beforeSending`, tell the user what it says before they
-  send.
+  send. For a new message, `open: true` (`--open`) avoids it: the message
+  opens in a Mail window for the user to check and send. Use it when the user
+  is at the Mac. It takes no `account`, `signature` or `attachments`.
+- A draft gets the signature the user chose for that account in Mail. Pass
+  `signature` only when the user asks for another one: a name from
+  `mailctl_signatures`, or `none`.
 - A draft's result has no id, because Mail renumbers a draft each time it
   saves it. Find it again with `mailbox:drafts subject:"..."`.
 - Templates are MailCTL's own files. Preview one first (`mailctl_templates`

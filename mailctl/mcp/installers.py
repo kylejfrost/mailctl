@@ -255,13 +255,15 @@ def uninstall_targets() -> list[str]:
     return clients
 
 
-def install_client(client: str, *, yes: bool = False, dry_run: bool = False, port: int | None = None) -> dict[str, Any]:
+def install_client(
+    client: str, *, yes: bool = False, dry_run: bool = False, port: int | None = None, https_port: int | None = None
+) -> dict[str, Any]:
     launcher = launcher_mod.launcher_path()
     entry: dict[str, Any] = {"client": client, "command": str(launcher), "ok": False}
     if client == "tailscale":
         if dry_run:
             return {**entry, "ok": True, "dryRun": True, "strategy": "tailscale", "name": CLIENT_LABELS["tailscale"]}
-        result = tailscale.install(launcher, port=port)
+        result = tailscale.install(launcher, port=port, https=https_port)
         if result.get("ok"):
             preferences.add_mcp_client(client)
         return result

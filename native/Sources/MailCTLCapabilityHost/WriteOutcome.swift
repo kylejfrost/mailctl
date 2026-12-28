@@ -526,6 +526,14 @@ enum WriteOutcome {
         return bareIdentifier(own) == wanted
     }
 
+    /// The address in a sender Mail writes, `Name <address>` or the address alone.
+    static func bareAddress(_ sender: String) -> String {
+        guard let open = sender.lastIndex(of: "<"), let close = sender.lastIndex(of: ">"), open < close else {
+            return sender.trimmingCharacters(in: .whitespaces)
+        }
+        return String(sender[sender.index(after: open)..<close])
+    }
+
     /// A Message-ID without the brackets around it, in one case. Mail's
     /// scripting reads a header's UTF-8 as Latin-1, so an id that is UTF-8
     /// read that way is put right first.

@@ -273,7 +273,8 @@ same characters as `\uXXXX`.
 
 `mcp serve` is stdio by default. `mcp serve --http` listens on loopback
 only (`127.0.0.1:7365`). Tailscale Serve is the network boundary
-(`https://<mac>.<tailnet>.ts.net/mailctl`). The HTTP endpoint requires a
+(`https://<mac>.<tailnet>.ts.net/mailctl`, with the port after the name
+when `--https-port` chose one other than 443). The HTTP endpoint requires a
 bearer token from `~/.config/mailctl/mcp-http.json` (mode `0600`). It is
 not a public listener. Connection instructions use the connecting Mac's
 Keychain and contain no token. Token commands report metadata or copy to
@@ -291,7 +292,7 @@ the token, and MailCTL publishes and reports the endpoint as serving
 only when that proof is right. So another program on the port, another
 user account's included, does not pass for MailCTL. Tailscale Funnel
 would put the endpoint on the public internet: setup refuses to run
-while Funnel is on for port 443, and `mcp status`, `mcp doctor` and
+while Funnel is on for the HTTPS port in use, and `mcp status`, `mcp doctor` and
 `mailctl doctor` report it as a failure.
 
 `mailctl mcp token --copy` marks the clipboard item as concealed, so
@@ -323,7 +324,10 @@ The host itself never uses the network.
   hash), runs only the copy, and removes it. The root step fills a
   staging folder only root can open, never follows a link when it sets
   owners and modes, and verifies the result before it publishes it. The
-  installer then runs `sudo -k`. The app copy it installs must pass the
+  installer then runs `sudo -k`. On an account that isn't an
+  administrator, macOS shows its own dialog for an administrator's name
+  and password, and runs the same fixed script. MailCTL never sees
+  either. The app copy it installs must pass the
   same signature check. It refuses to replace an app signed with a
   different certificate unless you pass `--migrate-signing`, and refuses
   to replace installed files that changed since it wrote them.

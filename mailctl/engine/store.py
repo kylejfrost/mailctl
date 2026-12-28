@@ -385,6 +385,13 @@ class EnvelopeStore:
                 f"Envelope Index is not readable: {exc}",
                 code="store_unreadable",
             ) from exc
+        from .accounts import hide_accounts_mail_is_off_for
+
+        try:
+            hide_accounts_mail_is_off_for(conn)
+        except sqlite3.Error:
+            # Reads then show the account as before, which is no reason to fail them.
+            conn.execute("PRAGMA query_only = ON")
         return cls(
             conn,
             index_path if snapshot is None else snapshot.path / "Envelope Index",

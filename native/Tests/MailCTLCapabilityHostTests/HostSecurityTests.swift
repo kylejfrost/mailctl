@@ -113,6 +113,8 @@ private func sha256(_ data: Data) -> String {
         try FileManager.default.createSymbolicLink(
             atPath: folder.appendingPathComponent("bin/python3").path, withDestinationPath: "python3.13"
         )
+        // As macOS's administrator dialog leaves it. Nobody but root could then read the link.
+        lchmod(folder.appendingPathComponent("bin/python3").path, 0o700)
         try sealStagedRuntime(folder, entries: [
             "bin": ["type": "directory"],
             "bin/python3": ["type": "symlink", "target": "python3.13"],
@@ -125,6 +127,7 @@ private func sha256(_ data: Data) -> String {
             return info.st_mode & 0o777
         }
         #expect(mode("bin/python3.13") == 0o755)
+        #expect(mode("bin/python3") == 0o755)
         #expect(mode("bin/notes") == 0o644)
         #expect(mode("bin") == 0o755)
     }

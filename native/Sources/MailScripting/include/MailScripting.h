@@ -112,6 +112,18 @@ SBObject<MailOutgoingMessage> *_Nullable MailCTLForward(SBObject<MailMessage> *m
 /// attachments Mail carried into it, so the client stages those as well.
 void MailCTLSetContent(SBObject<MailOutgoingMessage> *message, NSString *text);
 
+/// Give an outgoing message the signature called `name`, or none when nil.
+void MailCTLSetSignature(SBApplication *app, SBObject<MailOutgoingMessage> *message, NSString *_Nullable name);
+
+/// The name of an outgoing message's signature, or nil when it has none.
+NSString *_Nullable MailCTLSignatureName(SBObject<MailOutgoingMessage> *message);
+
+/// The titles of Mail's windows.
+NSArray<NSString *> *MailCTLWindowTitles(SBApplication *app);
+
+/// Have Mail open a `mailto:` link as a new message, in a window, and come to the front.
+void MailCTLOpenMailto(SBApplication *app, NSString *link);
+
 /// Remove every recipient in `recipients` whose address, lowercased, is in
 /// `addresses`. Returns the addresses removed.
 NSArray<NSString *> *MailCTLRemoveRecipients(SBElementArray *recipients, NSSet<NSString *> *addresses);

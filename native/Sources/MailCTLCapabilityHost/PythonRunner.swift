@@ -155,6 +155,13 @@ runpy.run_module('mailctl.host_runtime', run_name='__main__')
         if let support = ProcessInfo.processInfo.environment["MAILCTL_SUPPORT_DIR"] {
             environment["MAILCTL_SUPPORT_DIR"] = support
         }
+        // Mail's settings say which signature an account uses. They are in
+        // Mail's container, so the engine is told where only when the host
+        // may already read there (FullDiskAccess.folders).
+        if argv.first == "signatures", FullDiskAccess.folders()["mailContainer"] == "authorized" {
+            environment["MAILCTL_MAIL_PREFERENCES"] = Paths.mailContainerData()
+                .appendingPathComponent("Library/Preferences/com.apple.mail.plist").path
+        }
         return try launch(
             python: python,
             engine: engine,

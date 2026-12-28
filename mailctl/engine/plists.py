@@ -413,6 +413,49 @@ def decode_signatures(
     return items
 
 
+# How Mail names the choices of Settings > Signatures > Choose Signature.
+# "None" is `SelectedOnly` with no signature selected.
+_SIGNATURE_METHODS = {"SelectedOnly": "selected", "Randomize": "random", "Sequential": "sequential"}
+
+
+def signature_choices(
+    account_ids: Iterable[str], accounts_map: Any, preferences: Any
+) -> dict[str, dict[str, Any]]:
+    """Per account id: the ids of its signatures, and which one Mail puts in a new message.
+
+    `accounts_map` is AccountsMap.plist, which gives an account its signatures.
+    `preferences` is com.apple.mail.plist, which says how to choose among them,
+    or None when it could not be read. `choose` is then "unknown", unless the
+    account has no signatures or only one.
+    """
+    mapped = accounts_map if isinstance(accounts_map, Mapping) else {}
+    settings = preferences if isinstance(preferences, Mapping) else {}
+
+    def by_account(value: Any) -> dict[str, Any]:
+        return {str(key).upper(): item for key, item in value.items()} if isinstance(value, Mapping) else {}
+
+    owned = by_account(mapped)
+    selected = by_account(settings.get("SignaturesSelected"))
+    methods = by_account(settings.get("SignatureSelectionMethods"))
+    choices: dict[str, dict[str, Any]] = {}
+    for ident in account_ids:
+        key = ident.upper()
+        row = owned.get(key)
+        listed = [str(item) for item in (row.get("Signatures") if isinstance(row, Mapping) else None) or []]
+        choose, signature = "none", None
+        if not listed:
+            pass
+        elif preferences is None:
+            choose, signature = ("selected", listed[0]) if len(listed) == 1 else ("unknown", None)
+        else:
+            choose = _SIGNATURE_METHODS.get(str(methods.get(key) or "SelectedOnly"), "unknown")
+            if choose == "selected":
+                signature = str(selected[key]) if selected.get(key) in listed else None
+                choose = "selected" if signature else "none"
+        choices[ident] = {"signatures": listed, "choose": choose, "signature": signature}
+    return choices
+
+
 def biome_schema_status(root: Path | str | None) -> str:
     """Do not decode Biome. Report present/not_decoded when the directory exists."""
     if root is None:
