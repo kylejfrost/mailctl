@@ -709,10 +709,11 @@ def _signature(asked: str | None, draft: dict[str, Any] | None, context: dict[st
         if named and str(account.get("id")).casefold() == named:
             return {"name": default(account)}
     # Mail picks the account, so the host reads the sender Mail wrote.
+    # One choice for an account, whichever of its addresses it is.
     return {
         "byAddress": {
-            str(address).casefold(): default(account)
-            for account in accounts
+            str(address).casefold(): name
+            for account, name in [(account, default(account)) for account in accounts]
             for address in account.get("addresses") or []
         }
     }
@@ -821,6 +822,8 @@ def build_request(verb: str, args: argparse.Namespace) -> tuple[dict[str, Any], 
 
     # The one lookup of the source. Its text, its attachments and the Apple
     # Event are all asked for by the row this returns.
+    wanted = fields["account"]
+    named = _accounts_named(wanted, accounts) if wanted else []
     record = _resolve(str(token), accounts)
     check_expectations([record], expectations)
     if record.get("isDraft"):
@@ -829,9 +832,7 @@ def build_request(verb: str, args: argparse.Namespace) -> tuple[dict[str, Any], 
             "its scripting stops answering until Mail is quit. Edit the draft in Mail instead.",
             code="source_is_draft",
         )
-    wanted = fields["account"]
     if wanted:
-        named = _accounts_named(wanted, accounts)
         if not named:
             raise WriteError(f"unknown account: {wanted}")
         if str(record.get("accountId") or "").casefold() not in {str(row.get("id")).casefold() for row in named}:
@@ -1096,7 +1097,9 @@ def run_draft(verb: str, args: argparse.Namespace, *, json_mode: bool) -> int:
     extra = list(context.get("warnings") or [])
     if verb == "reply-draft":
         extra += _reply_warnings(payload, context)
-    note = (context.get("signatureNotes") or {}).get(parseaddr(str(payload.get("sender") or ""))[1].casefold())
+    # Mail writes a name with a comma without quotation marks, which parseaddr reads as two addresses.
+    sender = str(payload.get("sender") or "").rpartition("<")[2].rstrip("> ").casefold()
+    note = (context.get("signatureNotes") or {}).get(sender)
     if note:
         extra.append(note)
     if extra:

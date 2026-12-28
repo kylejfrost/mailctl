@@ -433,3 +433,9 @@ def test_a_folder_that_cannot_be_read_does_not_stop_the_search(monkeypatch):
     finally:
         monkeypatch.undo()
     assert found == Path(app)
+
+
+def test_a_status_that_cannot_be_read_is_not_an_empty_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    for printed, read in (("{}", {}), ("null", {}), ("not json", None), ("", None)):
+        monkeypatch.setattr(tailscale, "_run", lambda *_a, printed=printed, **_k: subprocess.CompletedProcess([], 0, printed, ""))
+        assert tailscale._serve_status() == read

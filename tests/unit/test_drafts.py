@@ -422,7 +422,7 @@ def test_a_default_that_cannot_be_told_apart_is_left_out_and_said(host, monkeypa
     """Mail takes a signature's name only, so the wrong one of two could go in."""
     for key, value in setting.items():
         monkeypatch.setitem(SIGNATURES["accounts"][1], key, value)
-    host["reply"] = {"status": "ok", "created": True, "verified": True, "sender": "Me <me@work.example>"}
+    host["reply"] = {"status": "ok", "created": True, "verified": True, "sender": "Doe, Jo <me@work.example>"}
     _, made = call("draft-create", to=["ada@example.test"], subject="Hi", account="me@work.example")
     assert host["events"][-1]["draft"]["signature"] == {"name": ""}
     assert note in made["warnings"][0]

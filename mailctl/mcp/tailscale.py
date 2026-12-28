@@ -84,17 +84,21 @@ def _run(arguments: list[str], *, timeout: int) -> subprocess.CompletedProcess |
         return None
 
 
-def _bounded_json(proc: subprocess.CompletedProcess | None) -> dict:
+def _bounded_json(proc: subprocess.CompletedProcess | None) -> dict | None:
+    """The JSON object a Tailscale command printed, or None when it cannot be read."""
     if proc is None or proc.returncode != 0:
-        return {}
+        return None
     stdout = proc.stdout if isinstance(proc.stdout, str) else ""
     if len(stdout.encode("utf-8")) > STATUS_LIMIT:
-        return {}
+        return None
     try:
         payload = json.loads(stdout)
     except (UnicodeError, json.JSONDecodeError, RecursionError):
+        return None
+    # A Mac that never served anything can answer `null`.
+    if payload is None:
         return {}
-    return payload if isinstance(payload, dict) else {}
+    return payload if isinstance(payload, dict) else None
 
 
 def tailscale_status() -> dict[str, Any]:
@@ -114,7 +118,7 @@ def tailscale_status() -> dict[str, Any]:
             "state": "not_installed",
             "downloadUrl": TAILSCALE_DOWNLOAD_URL,
         }
-    payload = _bounded_json(_run(["status", "--json"], timeout=8))
+    payload = _bounded_json(_run(["status", "--json"], timeout=8)) or {}
     self_info = payload.get("Self") if isinstance(payload.get("Self"), dict) else {}
     raw_dns_name = self_info.get("DNSName")
     dns_name = raw_dns_name.rstrip(".") if isinstance(raw_dns_name, str) else ""
@@ -146,10 +150,7 @@ def tailscale_status() -> dict[str, Any]:
 def _serve_status() -> dict | None:
     """Tailscale Serve's configuration, or None when Tailscale did not say."""
 
-    proc = _run(["serve", "status", "--json"], timeout=8)
-    if proc is None or proc.returncode != 0:
-        return None
-    return _bounded_json(proc)
+    return _bounded_json(_run(["serve", "status", "--json"], timeout=8))
 
 
 def https_port(config: dict[str, Any] | None) -> int:
