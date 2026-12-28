@@ -232,6 +232,10 @@ def _register_write_commands(sub: Any) -> None:
         parser.add_argument("--bcc", action="append", metavar="ADDRESS", help="Bcc recipient; repeat for several")
         parser.add_argument("--body", help="Message body as plain text")
         parser.add_argument("--body-file", metavar="FILE", help="Read the body from a file")
+        parser.add_argument("--html-body", metavar="HTML", help="Use an HTML body instead of plain text")
+        parser.add_argument("--html-body-file", metavar="FILE", help="Read the HTML body from a local UTF-8 file")
+        parser.add_argument("--html-signature", metavar="HTML", help="Append an explicit HTML signature before any quote")
+        parser.add_argument("--html-signature-file", metavar="FILE", help="Read the HTML signature from a local UTF-8 file")
         parser.add_argument(
             "--attach", action="append", metavar="FILE", help="Attach a file you own; repeat for several"
         )

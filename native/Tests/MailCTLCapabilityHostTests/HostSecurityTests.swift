@@ -20,6 +20,36 @@ private func sha256(_ data: Data) -> String {
 
 /// The engine's code reaches Python only as bytes the host checked.
 @Suite struct EngineArchiveTests {
+    @Test func htmlVerbRequiresAnExplicitBodyBeforeTouchingMail() throws {
+        do {
+            _ = try MailBridge.handle(["verb": "html-draft-create", "draft": ["body": "not HTML"]])
+            Issue.record("the HTML draft should be refused")
+        } catch let failure as MailBridge.Failure {
+            #expect(failure.code == "invalid_argument")
+            #expect(failure.message.contains("htmlContent"))
+            #expect(!failure.mayHaveActed)
+        }
+    }
+
+    @Test(arguments: [nil, -1, 0, 32 * 1024 * 1024 + 1] as [Int?])
+    func savedHTMLWithUnknownOrUnsafeSizeDoesNotRequestSource(size: Int?) {
+        var requested = false
+        let source = MailBridge.boundedDraftSource(size: size) {
+            requested = true
+            return "source"
+        }
+        #expect(source == nil)
+        #expect(!requested)
+    }
+
+    @Test func savedHTMLWithBoundedSizeStillChecksTheActualSource() {
+        #expect(MailBridge.boundedDraftSource(size: 32 * 1024 * 1024) { "source" } == "source")
+        #expect(MailBridge.boundedDraftSource(size: 1) { nil } == nil)
+        #expect(MailBridge.boundedDraftSource(size: 1) { "" } == nil)
+        let oversized = String(repeating: "é", count: 16 * 1024 * 1024 + 1)
+        #expect(MailBridge.boundedDraftSource(size: 1) { oversized } == nil)
+    }
+
     @Test func onlyTheArchiveThisBuildPinnedIsAccepted() throws {
         let archive = Data("engine".utf8)
         #expect(try EngineArchive.verified(archive, expected: sha256(archive)) == archive)
@@ -33,6 +63,50 @@ private func sha256(_ data: Data) -> String {
         #expect(PythonRunner.readsMailSettings(["signatures", "--json"]))
         #expect(PythonRunner.readsMailSettings(["--json", "signatures"]))
         #expect(!PythonRunner.readsMailSettings(["--json", "search", "signatures"]))
+    }
+
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))
+    func sealedHTMLWorkerVerifiesDecodedMIMEWithoutExposingIt() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let package = folder.appendingPathComponent("mailctl")
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        try Data().write(to: package.appendingPathComponent("__init__.py"))
+        let repository = (0..<4).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        try FileManager.default.copyItem(
+            at: repository.appendingPathComponent("mailctl/html_drafts.py"),
+            to: package.appendingPathComponent("html_drafts.py")
+        )
+        let archive = folder.appendingPathComponent("engine.zip")
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.currentDirectoryURL = folder
+        zip.arguments = ["-q", "-r", archive.path, "mailctl"]
+        try zip.run()
+        zip.waitUntilExit()
+        try #require(zip.terminationStatus == 0)
+        let engine = try Data(contentsOf: archive)
+
+        func worker(_ input: [String: String]) throws -> [String: Any] {
+            let result = try PythonRunner.launch(
+                python: URL(fileURLWithPath: "/usr/bin/python3"), engine: engine, argv: [],
+                environment: ["PATH": "/usr/bin:/bin", "TMPDIR": folder.path], workingDirectory: folder,
+                timeout: 10, hungUp: { false }, draftHTMLInput: JSONEncoder().encode(input)
+            )
+            try #require(result.exitCode == 0)
+            #expect(result.stderr.isEmpty, "\(String(decoding: result.stderr, as: UTF8.self))")
+            return try #require(JSONSerialization.jsonObject(with: result.stdout) as? [String: Any])
+        }
+
+        let html = "<p><strong>Résumé</strong></p>"
+        #expect(try worker(["html": html])["html"] as? String == html)
+        #expect(try worker(["html": #"<img src="file:///fixture">"#])["invalid"] is String)
+        let body = "MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n"
+            + "Content-Transfer-Encoding: quoted-printable\r\n\r\n<p><strong>R=C3=A9sum=C3=A9</strong></p>\r\n"
+        let exact = try worker(["html": html, "source": body])
+        #expect(exact.count == 1 && exact["verified"] as? Bool == true)
+        let plain = try worker(["html": html, "source": body.replacingOccurrences(of: "text/html", with: "text/plain")])
+        #expect(plain.count == 1 && plain["verified"] as? Bool == false)
     }
 
     /// The bootstrap imports `mailctl` from the bytes on its standard input,
@@ -82,6 +156,44 @@ private func sha256(_ data: Data) -> String {
         #expect(PythonRunner.timeout(deadlineEpoch: .infinity, now: now) == 180)
         #expect(PythonRunner.timeout(deadlineEpoch: now - 5, now: now) == 0.1)
         #expect(PythonRunner.timeout(deadlineEpoch: nil, now: now) == 180)
+    }
+}
+
+@Suite struct InlineDraftImageTests {
+    private static let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+    private static let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs="
+
+    @Test func validStaticImagesPass() {
+        let adam7 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAAEg2mJuAAAAC0lEQVR42mNgAAMAAAcAASEi2xMAAAAASUVORK5CYII="
+        #expect(InlineDraftImages.accepts(["data:image/png;base64,\(Self.png)", "data:image/gif;base64,\(Self.gif)",
+                                           "data:image/png;base64,\(adam7)"]))
+    }
+
+    @Test func acceptsACompleteJPEGButRejectsTrailingImages() throws {
+        // 1×1 gray pixel encoded by cjpeg, with no optional metadata.
+        let encoded = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z"
+        #expect(InlineDraftImages.accepts(["data:image/jpeg;base64,\(encoded)"]))
+        let jpeg = try #require(Data(base64Encoded: encoded))
+        let doubled = (jpeg + jpeg).base64EncodedString()
+        #expect(!InlineDraftImages.accepts(["data:image/jpeg;base64,\(doubled)"]))
+    }
+
+    @Test(arguments: [
+        "data:image/png;base64,iVBORw0KGgo=", // signature only
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACElEQVRub25zZW5zZa0gec4AAAAASUVORK5CYII=", // invalid IDAT with a correct chunk CRC
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAAC0lEQVR4nGNggAAAAAgAAbdYc5UAAAAASUVORK5CYII=", // more inflated bytes than the image dimensions allow
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACUlEQVR4nGMAAAABAAFe/335AAAAAElFTkSuQmCC", // truncated pixels with complete container
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAACAEAAAABCAAAAACAvXoQAAAAF0lEQVR4nGNgGAWjYBSMglEwCkbByAMACAIAAQqhQioAAAAASUVORK5CYII=", // 2049 × 1
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAABAAAAAQAAAAAAAAAAAAEAAgAAVGxhaAAAAApJREFUeJxjYAAAAAIAAUivpHEAAAAaZmNUTAAAAAEAAAABAAAAAQAAAAAAAAAAAAEAAgAAzx+LvAAAAA5mZEFUAAAAAnicY/gPAAEBAQDDJ73EAAAAAElFTkSuQmCC", // APNG
+        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBACwAAAAAAQABAAACAkQBADs=", // two frames
+        "data:image/jpeg;base64,\(png)", // wrong declared type
+    ])
+    func rejectsInvalidOrUnboundedImages(uri: String) {
+        #expect(!InlineDraftImages.accepts([uri]))
+    }
+
+    @Test func capsImageCount() {
+        #expect(!InlineDraftImages.accepts(Array(repeating: "data:image/png;base64,\(Self.png)", count: 17)))
     }
 }
 

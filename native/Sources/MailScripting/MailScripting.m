@@ -110,6 +110,12 @@ void MailCTLSetContent(SBObject<MailOutgoingMessage> *message, NSString *text) {
     message.content = (SBObject<MailRichText> *)(id)text;
 }
 
+void MailCTLSetHTMLContent(SBObject<MailOutgoingMessage> *message, NSString *html) {
+    // The generated header omits hidden properties. ScriptingBridge still
+    // sends an ordinary `core/setd` for this documented four-character term.
+    [[message propertyWithCode:'htda'] setTo:html];
+}
+
 void MailCTLSetSignature(SBApplication *app, SBObject<MailOutgoingMessage> *message, NSString *_Nullable name) {
     // `set message signature of theMessage to missing value` in AppleScript.
     id signature = [NSAppleEventDescriptor descriptorWithTypeCode:'msng'];

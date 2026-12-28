@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -44,15 +45,22 @@ def _force_json(argv: list[str]) -> list[str]:
 # How the installed launcher starts MailCTL: the package's parent directory is
 # put on sys.path by hand, because -I ignores PYTHONPATH and -S skips site.
 _BOOTSTRAP = "import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('mailctl',run_name='__main__')"
+_PIPE_BOOTSTRAP = (
+    "import sys,json,runpy; sys.path.insert(0,sys.argv.pop(1)); "
+    "sys.argv.extend(json.load(sys.stdin)); runpy.run_module('mailctl',run_name='__main__')"
+)
 
 
-def _child_argv(argv: list[str]) -> list[str]:
+def _child_argv(argv: list[str], *, pipe_args: bool = False) -> list[str]:
     """Start a child MailCTL the way this process was started: same interpreter,
     same isolation flags, and this copy of the package first on its path."""
     flags = [flag for flag, on in (("-I", sys.flags.isolated), ("-S", sys.flags.no_site),
                                    ("-B", sys.flags.dont_write_bytecode)) if on]
     package_root = str(Path(__file__).resolve().parents[2])
-    return [sys.executable, *flags, "-c", _BOOTSTRAP, package_root, "--json", "--no-color", *argv]
+    return [
+        sys.executable, *flags, "-c", _PIPE_BOOTSTRAP if pipe_args else _BOOTSTRAP,
+        package_root, "--json", "--no-color", *([] if pipe_args else argv),
+    ]
 
 
 class CallCancelled(Exception):
@@ -175,8 +183,12 @@ class Executor:
         env = os.environ.copy()
         env[SKIP_ONBOARD_ENV] = "1"
         if self.isolate:
+            # HTML can include large inline images. Avoid OS argv limits and
+            # don't expose MCP draft content in the child's command line.
+            rich = any(arg.startswith(("--html-body=", "--html-signature=")) for arg in argv)
             completed = subprocess.run(
-                _child_argv(argv),
+                _child_argv(argv, pipe_args=rich),
+                input=json.dumps(argv) if rich else None,
                 capture_output=True,
                 text=True,
                 env=env,

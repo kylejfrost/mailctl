@@ -294,6 +294,9 @@ def _draft_common(argv: list[str], arguments: dict[str, Any]) -> list[str]:
     for key in ("to", "cc", "bcc"):
         _each(argv, f"--{key}", arguments.get(key))
     _opt(argv, "--body", arguments.get("body"))
+    for key in ("html_body", "html_signature"):
+        if key in arguments:
+            argv.append(f"--{key.replace('_', '-')}={arguments[key]}")
     _each(argv, "--attach", arguments.get("attach_paths"))
     _opt(argv, "--account", arguments.get("account"))
     _opt(argv, "--signature", arguments.get("signature"))
@@ -403,6 +406,10 @@ _QUOTED_BY_MAIL = (
     "Mail saves the text as a quotation, and some recipients see it as one. Tell the person "
     "before they send, with the fix: in the draft, Select All, then Format > Quote Level > Decrease."
 )
+_HTML_DRAFT_FIELDS = {
+    "html_body": string_prop("HTML instead of body. Use resource-free email markup; not with open or template.", max_length=512 * 1024),
+    "html_signature": string_prop("Explicit HTML signature before any quote; replaces Mail's signature. Supported single-frame Base64 PNG/JPEG/GIF is allowed.", max_length=512 * 1024),
+}
 _SIGNATURE = string_prop(
     "A signature's name from mailctl_signatures, or none. Left out, the draft gets the one Mail uses for its account.",
     max_length=512,
@@ -873,6 +880,7 @@ TOOLS: list[ToolSpec] = [
                 "bcc": array_prop("Blind carbon-copy addresses.", max_items=100),
                 "subject": string_prop("Subject line.", max_length=2048),
                 "body": string_prop("Message body, as plain text.", max_length=100000),
+                **_HTML_DRAFT_FIELDS,
                 "account": string_prop("Send from this account's address.", max_length=512),
                 "attachments": _ATTACHMENTS,
                 "signature": _SIGNATURE,
@@ -902,6 +910,7 @@ TOOLS: list[ToolSpec] = [
             {
                 "id": message_id_prop(_ID),
                 "body": string_prop("Reply text, plain. The original is quoted under it.", max_length=100000),
+                **_HTML_DRAFT_FIELDS,
                 "all": boolean_prop("Reply to everyone, as Reply All does."),
                 "cc": array_prop("Extra carbon-copy addresses.", max_items=100),
                 "bcc": array_prop("Blind carbon-copy addresses.", max_items=100),
@@ -937,6 +946,7 @@ TOOLS: list[ToolSpec] = [
                 "cc": array_prop("Carbon-copy addresses.", max_items=100),
                 "bcc": array_prop("Blind carbon-copy addresses.", max_items=100),
                 "body": string_prop("Text above the forwarded message, plain.", max_length=100000),
+                **_HTML_DRAFT_FIELDS,
                 "attachments": _ATTACHMENTS,
                 "account": string_prop("Refuse unless the message is in this account.", max_length=512),
                 "signature": _SIGNATURE,

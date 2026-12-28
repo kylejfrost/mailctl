@@ -43,6 +43,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .atomic import write_private
+from .html_drafts import MAX_HTML_BYTES, InvalidHTML, clean_html, compose_html, plain_html
 from .jsonutil import emit_error, emit_json
 from .paths import config_dir, support_dir
 from .render import clean
@@ -750,12 +751,60 @@ def _body(args: argparse.Namespace) -> str | None:
     return body
 
 
+def _html_input(args: argparse.Namespace, field: str) -> str | None:
+    inline = getattr(args, field, None)
+    filename = getattr(args, field + "_file", None)
+    if filename is not None:
+        if inline is not None:
+            option = "--" + field.replace("_", "-")
+            raise WriteError(f"Give {option} or {option}-file, not both.", code="invalid_argument")
+        try:
+            fd = os.open(Path(filename).expanduser(), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise OSError("not a regular file")
+                data = source.read(MAX_HTML_BYTES + 1)
+            if len(data) > MAX_HTML_BYTES:
+                raise InvalidHTML("Draft HTML is too large (512 KiB UTF-8 maximum).")
+            inline = data.decode("utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            raise WriteError("Could not read the draft HTML file as UTF-8.", code="body_unreadable") from exc
+    return None if inline is None else clean_html(inline, fragment=True)
+
+
+def _html_inputs(args: argparse.Namespace) -> tuple[str | None, str | None]:
+    has_body = any(getattr(args, key, None) is not None for key in ("html_body", "html_body_file"))
+    has_signature = any(getattr(args, key, None) is not None for key in ("html_signature", "html_signature_file"))
+    if not (has_body or has_signature):
+        return None, None
+    if getattr(args, "open", False):
+        raise WriteError("--open only supports plain text, not draft HTML.", code="invalid_argument")
+    signature = getattr(args, "signature", None)
+    if signature is not None and signature.strip().casefold() != "none":
+        raise WriteError("Draft HTML takes explicit --html-signature, not a named Mail signature.", code="invalid_argument")
+    if has_body and any(getattr(args, key, None) is not None for key in ("body", "body_file", "template")):
+        raise WriteError("An HTML body cannot be combined with --body, --body-file or --template.", code="invalid_argument")
+    return _html_input(args, "html_body"), _html_input(args, "html_signature")
+
+
 def build_request(verb: str, args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
     """The mailEvent request for a draft verb, and what the reply needs to know.
 
     Everything that can fail without Mail fails here, before anything is made.
     """
+    try:
+        html_body, html_signature = _html_inputs(args)
+    except InvalidHTML as exc:
+        raise WriteError(str(exc), code="invalid_html") from exc
     body = _body(args)
+    rich = html_body is not None or html_signature is not None
+
+    def html_content(text: str | None, quoted: str = "") -> str:
+        try:
+            return compose_html(html_body if html_body is not None else plain_html(text or ""), html_signature, quoted)
+        except InvalidHTML as exc:
+            raise WriteError(str(exc), code="invalid_html") from exc
+
     fields: dict[str, Any] = {
         "to": list(getattr(args, "to", None) or []),
         "cc": list(getattr(args, "cc", None) or []),
@@ -787,6 +836,8 @@ def build_request(verb: str, args: argparse.Namespace) -> tuple[dict[str, Any], 
     # command that cannot run says so whether or not the host is up.
     if verb in {"draft-create", "forward-draft"} and not to:
         raise WriteError(f"`mailctl {verb}` needs at least one --to address.")
+    if verb == "draft-create" and rich and not (fields["subject"] or "").strip():
+        raise WriteError("A new HTML draft needs --subject so its saved MIME can be identified.", code="invalid_argument")
     if verb != "draft-create" and not token:
         raise WriteError(f"`mailctl {verb}` needs the id of the message it answers.")
     expectations = None
@@ -817,6 +868,10 @@ def build_request(verb: str, args: argparse.Namespace) -> tuple[dict[str, Any], 
                     )
             draft["mailto"] = _mailto(draft)
             return {"verb": verb, "draft": draft}, context
+        if rich:
+            draft.pop("body")
+            draft["htmlContent"] = html_content(fields["body"])
+            return {"verb": "html-draft-create", "draft": draft}, context
         draft["signature"] = _signature(getattr(args, "signature", None), draft, context)
         return {"verb": verb, "draft": draft}, context
 
@@ -853,17 +908,21 @@ def build_request(verb: str, args: argparse.Namespace) -> tuple[dict[str, Any], 
         context["warnings"].append(f"The original is longer than {QUOTE_MAX_CHARS} characters; the draft carries the first {QUOTE_MAX_CHARS}.")
     own = {str(address).casefold() for row in accounts.values() for address in row.get("addresses") or []}
     own.update(delivered_to(headers))
-    draft = {"to": to, "cc": cc, "bcc": bcc, "content": compose_text(verb, body, headers, original)}
-    signature = _signature(getattr(args, "signature", None), None, context)
-    if signature:
-        draft["signature"] = signature
+    draft: dict[str, Any] = {"to": to, "cc": cc, "bcc": bcc}
+    if rich:
+        draft["htmlContent"] = html_content(body, compose_text(verb, None, headers, original))
+    else:
+        draft["content"] = compose_text(verb, body, headers, original)
+        signature = _signature(getattr(args, "signature", None), None, context)
+        if signature:
+            draft["signature"] = signature
     if verb == "reply-draft":
         draft["replyAll"] = bool(getattr(args, "all", False))
         if draft["replyAll"]:
             draft["exclude"] = sorted(own)
     context["source"] = record
     context["ownAddresses"] = sorted(own)
-    return {"verb": verb, "targets": [target], "draft": draft}, context
+    return {"verb": f"html-{verb}" if rich else verb, "targets": [target], "draft": draft}, context
 
 
 # The most of the original a reply quotes or a forward repeats.
@@ -1021,7 +1080,7 @@ def run_draft(verb: str, args: argparse.Namespace, *, json_mode: bool) -> int:
             # it; setting any text drops them (NOTES-FOR-BUILDERS.md D5). So
             # the copies go only with text, or each would arrive twice. Read
             # either way, they name the attachments Mail has not downloaded.
-            if request["draft"].get("content"):
+            if request["draft"].get("content") or request["draft"].get("htmlContent"):
                 staged = forwarded + staged
             if missing:
                 context["warnings"].append(
@@ -1056,7 +1115,12 @@ def run_draft(verb: str, args: argparse.Namespace, *, json_mode: bool) -> int:
             if claimed and not keep_stage:
                 release_request(request_id)
             look = "The draft may exist. Look in Drafts (`mailctl drafts`) before trying again."
-            emit_error(**event_error(exc, look=look, draft=True))
+            error = event_error(exc, look=look, draft=True)
+            if ("htmlContent" in request["draft"] and not keep_stage and exc.code == "invalid_argument"
+                    and str(exc) == f"MailCTL does not send Apple Mail the verb {request['verb']}."):
+                error["message"] = "HTML drafting needs a newer Capability Host. Nothing was created in Mail."
+                error["fix"] = "Use the matching HTML-capable MailCTL client and Capability Host."
+            emit_error(**error)
             return 1
     except WriteError as exc:
         emit_error(code=exc.code, message=str(exc), fix=exc.fix, details=exc.details)
@@ -1071,6 +1135,12 @@ def run_draft(verb: str, args: argparse.Namespace, *, json_mode: bool) -> int:
             shutil.rmtree(stage, ignore_errors=True)
 
     payload = {key: value for key, value in dict(response).items() if key != "protocolVersion"}
+    if "htmlContent" in request["draft"] and payload.get("htmlVerified") is not True:
+        if "htmlVerified" not in payload:
+            payload.setdefault("warnings", []).append(
+                "The host did not verify the HTML body in the saved MIME. Look in Drafts before trying again."
+            )
+        payload.update(status="partial", verified=False, htmlVerified=False)
     if staged:
         payload["attachments"] = [
             {key: row[key] for key in ("name", "bytes", "sha256", "forwarded") if key in row} for row in staged

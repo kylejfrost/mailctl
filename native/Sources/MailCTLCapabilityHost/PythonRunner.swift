@@ -82,9 +82,12 @@ enum PythonRunner {
     /// `get_code`. Plain Python 3.9 syntax, so the tests can run it with the
     /// system's Python.
     static let bootstrap = #"""
-import io, marshal, runpy, sys, zipfile
+import io, marshal, os, runpy, sys, zipfile
 from importlib.machinery import ModuleSpec
-archive = zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
+draft_html = os.environ.get('MAILCTL_INTERNAL_DRAFT_HTML') == '1'
+stream = sys.stdin.buffer
+archive_bytes = stream.read(int.from_bytes(stream.read(8), 'big')) if draft_html else stream.read()
+archive = zipfile.ZipFile(io.BytesIO(archive_bytes))
 names = set(archive.namelist())
 def located(name):
     base = name.replace('.', '/')
@@ -116,6 +119,9 @@ class Engine:
     def exec_module(cls, module):
         exec(cls.get_code(module.__spec__.name), module.__dict__)
 sys.meta_path.insert(0, Engine)
+if draft_html:
+    from mailctl.html_drafts import worker
+    raise SystemExit(worker(stream.read()))
 runpy.run_module('mailctl.host_runtime', run_name='__main__')
 """#
 
@@ -130,7 +136,9 @@ runpy.run_module('mailctl.host_runtime', run_name='__main__')
 
     /// Run one hosted read in the packaged Python, and stop it at the
     /// client's deadline or as soon as `hungUp` says the client has gone.
-    static func run(argv: [String], deadlineEpoch: Double?, hungUp: () -> Bool) throws -> Result {
+    static func run(
+        argv: [String], deadlineEpoch: Double?, hungUp: () -> Bool, draftHTMLInput: Data? = nil
+    ) throws -> Result {
         guard let host = verifiedRunningHost() else {
             throw HostError.hostUnhealthy("The installed app signature is invalid. Reinstall MailCTL.")
         }
@@ -168,8 +176,9 @@ runpy.run_module('mailctl.host_runtime', run_name='__main__')
             argv: argv,
             environment: environment,
             workingDirectory: URL(fileURLWithPath: host.runtimePath),
-            timeout: timeout(deadlineEpoch: deadlineEpoch),
-            hungUp: hungUp
+            timeout: min(timeout(deadlineEpoch: deadlineEpoch), draftHTMLInput == nil ? longestRead : 15),
+            hungUp: hungUp,
+            draftHTMLInput: draftHTMLInput
         )
     }
 
@@ -188,7 +197,8 @@ runpy.run_module('mailctl.host_runtime', run_name='__main__')
         environment: [String: String],
         workingDirectory: URL,
         timeout: TimeInterval,
-        hungUp: () -> Bool
+        hungUp: () -> Bool,
+        draftHTMLInput: Data? = nil
     ) throws -> Result {
         let process = Process()
         process.executableURL = python
@@ -196,7 +206,9 @@ runpy.run_module('mailctl.host_runtime', run_name='__main__')
         // packages, Python environment variables, the working directory, and
         // bytecode caches.
         process.arguments = ["-I", "-S", "-B", "-c", bootstrap] + argv
-        process.environment = environment
+        var sealedEnvironment = environment
+        sealedEnvironment["MAILCTL_INTERNAL_DRAFT_HTML"] = draftHTMLInput == nil ? nil : "1"
+        process.environment = sealedEnvironment
         process.currentDirectoryURL = workingDirectory
         // A hosted read is work someone is waiting on. Without this the child
         // inherits the LaunchAgent's background class and runs about 4x slower.
@@ -230,7 +242,17 @@ runpy.run_module('mailctl.host_runtime', run_name='__main__')
         // that dies first makes the write fail (SIGPIPE is ignored, see
         // HostIO.ignoreBrokenPipe), and the exit is reported below.
         DispatchQueue.global(qos: .userInitiated).async {
+            // The verifier's input rides stdin, never argv, logs, or a temp
+            // file. Raw readback MIME stays on the host side of the socket.
+            // Normal hosted runs keep the existing EOF framing.
+            if draftHTMLInput != nil {
+                var archiveSize = UInt64(engine.count).bigEndian
+                try? withUnsafeBytes(of: &archiveSize) { try feed.write(contentsOf: $0) }
+            }
             try? feed.write(contentsOf: engine)
+            if let draftHTMLInput {
+                try? feed.write(contentsOf: draftHTMLInput)
+            }
             try? feed.close()
         }
         DispatchQueue.global(qos: .userInitiated).async {

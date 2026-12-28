@@ -112,6 +112,10 @@ SBObject<MailOutgoingMessage> *_Nullable MailCTLForward(SBObject<MailMessage> *m
 /// attachments Mail carried into it, so the client stages those as well.
 void MailCTLSetContent(SBObject<MailOutgoingMessage> *message, NSString *text);
 
+/// Set the hidden, write-only `html content` (htda) on this exact outgoing
+/// object. Mail may ignore it; only the saved MIME can establish success.
+void MailCTLSetHTMLContent(SBObject<MailOutgoingMessage> *message, NSString *html);
+
 /// Give an outgoing message the signature called `name`, or none when nil.
 void MailCTLSetSignature(SBApplication *app, SBObject<MailOutgoingMessage> *message, NSString *_Nullable name);
 

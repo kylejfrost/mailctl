@@ -1034,7 +1034,7 @@ forward. The original is cut at 100,000 characters, and left out when
 Mail has not downloaded its text. In both cases `warnings` says so and
 `status` is `partial`.
 
-**Signature.** A draft gets the signature chosen for its account in
+**Signature.** A plain-text draft gets the signature chosen for its account in
 Mail > Settings > Signatures. If that is None, it gets none. With 'At
 Random' or 'In Sequential Order', a new draft gets one of the account's
 signatures at random. If two signatures share the chosen one's name, the
@@ -1043,6 +1043,56 @@ or id from `mailctl signatures`, and `--signature none` leaves it out.
 An unknown name is refused with `signature_not_found`, and one that two
 signatures share with `signature_ambiguous`. The result's `signature`
 is the name of the one Mail put in, and `null` for none.
+
+### HTML body and signature
+
+All three draft verbs take `--html-body HTML` or `--html-body-file FILE`
+instead of `--body`/`--body-file`, and an optional `--html-signature HTML`
+or `--html-signature-file FILE`. You can also add an HTML signature to a
+plain body (including a template's body); the body is escaped into HTML.
+The HTML signature goes before the quoted original. HTML mode disables
+Mail's automatic signature; use the explicit HTML signature rather than
+a named Mail signature. New HTML drafts require a subject for readback.
+An explicit HTML body cannot be combined with `--template`; HTML mode
+cannot be combined with `--open`.
+
+```bash
+mailctl draft-create --to ada@example.com --subject "Plans" \
+  --html-body '<p><strong>Thursday</strong> works.</p>' \
+  --html-signature-file ./signature.html --request-id plans-html-1 --json
+mailctl reply-draft 12 --html-body-file ./reply.html --request-id reply-html-12 --json
+mailctl forward-draft 12 --to ada@example.com --body 'See below.' \
+  --html-signature '<p><em>Federico</em></p>' --request-id forward-html-12 --json
+```
+
+Use UTF-8 and closed tags. Supported markup includes paragraphs, links,
+lists, headings, tables, and common inline CSS for typography, color and
+spacing. Stylesheets, scripts, forms and external resources are refused.
+For a logo, use an `<img>` with `src="data:image/png;base64,…"` (supported
+single-frame PNG, JPEG or GIF). A draft can include up to 16 inline images,
+2048 pixels per side, and 8,388,608 pixels total. Animated images and some
+image encodings or metadata are refused; use `--attach` for those files.
+Remote and local image URLs, SVG and caller-supplied `cid:` references are
+not accepted. Not all clients display data images. The composed HTML body,
+signature, inline images and escaped quote together may use up to 512 KiB.
+
+HTML drafts use the same native new/reply/forward operations, account
+selection and attachment staging; replies and forwards quote the original
+as escaped text, not its original HTML. A matching HTML-capable host is
+required. Apple Mail's hidden HTML setter may be ignored or may rewrite the
+markup. `htmlVerified: true` means MailCTL read a matching decoded `text/html`
+body from the uniquely identified, closed draft in Mail's local Drafts.
+MailCTL skips MIME readback unless Mail reports a positive message size of
+at most 32 MiB. Extra inline parts in a mixed MIME body prevent verification;
+parts marked as attachments do not.
+If Mail adds its known quotation wrapper, `htmlQuotedByMail: true` reports
+it even when the enclosed HTML matches. Review the result in Mail. This
+is not a claim about server sync, Mail's compose editor or another client.
+`htmlVerified: false` means the write was not verified, even if `created` is
+true. Mail may already have saved an incomplete draft; check Drafts and do
+not retry with a different request ID. MailCTL does not retry as plain text.
+
+### Attachments and draft results
 
 **Attachments.** `--attach FILE` takes a regular file you own: up to 20
 files, 15 MiB each and 18 MiB together. MailCTL refuses symbolic links,
@@ -1473,7 +1523,8 @@ MailCTL refuses these itself, before Mail is asked anything. Most exit
 | `attachment_refused` | A file to attach is a link, a directory, empty, someone else's, in a place MailCTL does not attach from, changed while it was read, or one of more than 20. Also when Mail's container folder for the copies is missing (open Mail once) or the host lacks Full Disk Access |
 | `attachment_too_large` | A file is over 15 MiB, or the files together are over 18 MiB |
 | `forward_attachments_failed` | The original's attachments could not be copied |
-| `body_unreadable` | `--body-file` could not be read |
+| `body_unreadable` | A plain or HTML body/signature file could not be read as UTF-8 |
+| `invalid_html` | The explicit HTML was empty, invalid, too large, or contained unsupported markup/resources |
 | `template_not_found`, `template_unreadable` | The template does not exist or cannot be read |
 | `template_exists` | `template save` without `--replace` on a name that exists |
 | `template_variable_missing` | The template has a placeholder with no `--var` |

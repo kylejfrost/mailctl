@@ -241,9 +241,9 @@ arguments" in the table: `account`, `mailbox`, `all_mailboxes`, `unread`,
 | `mailctl_move` | `move` | `ids`, `mailbox`, `account`, `expect` |
 | `mailctl_flag` | `flag`, `unflag` | `ids`, `flagged`, `account`, `expect` |
 | `mailctl_mark_read` | `mark-read`, `mark-unread` | `ids`, `read`, `account`, `expect` |
-| `mailctl_draft_create` | `draft-create` | `to`, `cc`, `bcc`, `subject`, `body`, `account`, `signature`, `attachments`, `open`, `template`, `variables`, `request_id` |
-| `mailctl_reply_draft` | `reply-draft` | `id`, `body`, `all`, `cc`, `bcc`, `attachments`, `account`, `signature`, `request_id`, `expect` |
-| `mailctl_forward_draft` | `forward-draft` | `id`, `to`, `cc`, `bcc`, `body`, `attachments`, `account`, `signature`, `request_id`, `expect` |
+| `mailctl_draft_create` | `draft-create` | `to`, `cc`, `bcc`, `subject`, `body`, `html_body`, `html_signature`, `account`, `signature`, `attachments`, `open`, `template`, `variables`, `request_id` |
+| `mailctl_reply_draft` | `reply-draft` | `id`, `body`, `html_body`, `html_signature`, `all`, `cc`, `bcc`, `attachments`, `account`, `signature`, `request_id`, `expect` |
+| `mailctl_forward_draft` | `forward-draft` | `id`, `to`, `cc`, `bcc`, `body`, `html_body`, `html_signature`, `attachments`, `account`, `signature`, `request_id`, `expect` |
 | `mailctl_template_save` | `template save` | `name`, `subject`, `body`, `to`, `cc`, `bcc`, `account`, `replace` |
 | `mailctl_mailbox_create` | `mailbox-create` | `account`, `name` |
 | `mailctl_rule_set_enabled` | `rule-enable`, `rule-disable` | `name`, `enabled` |
@@ -403,6 +403,16 @@ A refusal on a retry (`reference_ambiguous`,
 `expectation_failed`, `not_found`) says only that this call saved
 nothing: the checks run before the `request_id` is looked up, so an
 earlier call may still have saved the draft.
+
+### HTML in draft tools
+
+Use `html_body` instead of `body`, or combine `html_signature` with either
+body format. A new HTML draft needs `subject`. The server takes markup,
+not host file paths for HTML. HTML mode does not take `open` or a named
+Mail `signature`; `html_body` does not take `template`. See the
+[HTML restrictions and readback rules](commands.md#html-body-and-signature).
+Only report the HTML as saved and verified when `htmlVerified` is `true`;
+if it is `false`, check Drafts before another attempt, even with `created: true`.
 
 ### Attachments in draft tools
 

@@ -115,6 +115,13 @@ enum MailBridge {
             return try createDraft(request)
         case "reply-draft", "forward-draft":
             return try createResponseDraft(verb: verb, request: request)
+        // Older hosts reject these distinct wire verbs before touching Mail;
+        // they cannot ignore a field and silently save an empty/plain draft.
+        case "html-draft-create", "html-reply-draft", "html-forward-draft":
+            let html = try validatedDraftHTML(request)
+            let draftVerb = String(verb.dropFirst("html-".count))
+            if draftVerb == "draft-create" { return try createDraft(request, html: html) }
+            return try createResponseDraft(verb: draftVerb, request: request, html: html)
         case "mailbox-create":
             return try createMailbox(request)
         case "rule-enable", "rule-disable":
@@ -893,6 +900,39 @@ enum MailBridge {
 
     // MARK: - Drafts
 
+    private static func draftHTMLWorker(_ input: [String: String], request: [String: Any]) -> [String: Any]? {
+        guard !WriteOutcome.timeIsUp(deadline(request)),
+              let packet = try? JSONEncoder().encode(input),
+              let result = try? PythonRunner.run(
+                  argv: [], deadlineEpoch: deadline(request)?.timeIntervalSince1970, hungUp: { false }, draftHTMLInput: packet
+              ), result.exitCode == 0 else { return nil }
+        // Never relay the worker's stdout/stderr or the RFC 5322 message itself.
+        return (try? JSONSerialization.jsonObject(with: result.stdout)) as? [String: Any]
+    }
+
+    private static func validatedDraftHTML(_ request: [String: Any]) throws -> String {
+        guard let draft = request["draft"] as? [String: Any], let html = draft["htmlContent"] as? String,
+              !html.isEmpty, html.utf8.count <= 512 * 1024,
+              ["body", "content", "mailto", "signature"].allSatisfy({ draft[$0] == nil }) else {
+            throw Failure(code: "invalid_argument", message: "An HTML draft needs only htmlContent for its body and signature.")
+        }
+        if request["verb"] as? String == "html-draft-create",
+           (draft["subject"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw Failure(code: "invalid_argument", message: "A new HTML draft needs a subject for exact readback.")
+        }
+        // Revalidate at the Apple Event boundary, not only in the CLI/MCP.
+        let checked = draftHTMLWorker(["html": html], request: request)
+        if let content = checked?["html"] as? String, let images = checked?["images"] as? [String] {
+            guard InlineDraftImages.accepts(images) else {
+                throw Failure(code: "invalid_argument", message: "Inline draft images must be supported, single-frame PNG, JPEG or GIF, " +
+                    "at most 2048 pixels per side, 16 images and 8,388,608 pixels per draft. Use an attachment for other images.")
+            }
+            return content
+        }
+        throw Failure(code: "invalid_argument", message: checked?["invalid"] as? String ??
+            "The host could not validate draft HTML. Nothing was created in Mail.")
+    }
+
     private static func stringList(_ value: Any?) -> [String] {
         guard let items = value as? [Any] else { return [] }
         return items.compactMap { $0 as? String }.filter { !$0.isEmpty }
@@ -1001,14 +1041,16 @@ enum MailBridge {
         var cc: [String] = []
         var bcc: [String] = []
         var attachments: [String] = []
+        var html: String? = nil
     }
 
-    private static func wanted(_ draft: [String: Any], files: [URL]) -> Wanted {
+    private static func wanted(_ draft: [String: Any], files: [URL], html: String?) -> Wanted {
         Wanted(
             to: stringList(draft["to"]),
             cc: stringList(draft["cc"]),
             bcc: stringList(draft["bcc"]),
-            attachments: files.map(\.lastPathComponent)
+            attachments: files.map(\.lastPathComponent),
+            html: html
         )
     }
 
@@ -1058,10 +1100,19 @@ enum MailBridge {
         wanted: Wanted,
         files: [URL],
         content: String?,
+        clearForwardedBody: Bool = false,
         request: [String: Any]
     ) throws {
         try unsaved(app, message) {
-            if let content, !content.isEmpty {
+            if let html = wanted.html {
+                boundEvents(app, by: request)
+                if clearForwardedBody {
+                    // Use the native forward, then clear any inherited files
+                    // as in the plain path. Reattach the staged copies below.
+                    try change(app, draftStarted: true) { MailCTLSetContent(message, "") }
+                }
+                try change(app, draftStarted: true) { MailCTLSetHTMLContent(message, html) }
+            } else if let content, !content.isEmpty {
                 boundEvents(app, by: request)
                 try change(app, draftStarted: true) { MailCTLSetContent(message, content) }
             }
@@ -1096,8 +1147,13 @@ enum MailBridge {
     /// only Mail knows which one it wrote from. Without either, the message
     /// keeps the signature Mail gave it.
     private static func applySignature(
-        _ app: MailApp, _ message: Outgoing, draft: [String: Any], request: [String: Any]
+        _ app: MailApp, _ message: Outgoing, draft: [String: Any], html: String?, request: [String: Any]
     ) throws -> String? {
+        if html != nil {
+            boundEvents(app, by: request)
+            try change(app, draftStarted: true) { MailCTLSetSignature(app, message, nil) }
+            return nil
+        }
         let wish = (draft["signature"] as? [String: Any]) ?? [:]
         var name = wish["name"] as? String
         if name == nil, let byAddress = wish["byAddress"] as? [String: String] {
@@ -1154,7 +1210,7 @@ enum MailBridge {
 
     /// Make a draft and leave it in Drafts. Nothing here can send: `send` is a
     /// refused verb in MailCTL, and this never calls Mail's send command.
-    private static func createDraft(_ request: [String: Any]) throws -> [String: Any] {
+    private static func createDraft(_ request: [String: Any], html: String? = nil) throws -> [String: Any] {
         let draft = (request["draft"] as? [String: Any]) ?? [:]
         let subject = (draft["subject"] as? String) ?? ""
         if let link = draft["mailto"] as? String {
@@ -1163,7 +1219,7 @@ enum MailBridge {
         let body = (draft["body"] as? String) ?? ""
         let staged = try attachmentURLs(draft["attachments"])
         return try withMailCopies(of: staged) { files in
-            try createDraft(request, draft: draft, subject: subject, body: body, files: files)
+            try createDraft(request, draft: draft, subject: subject, body: body, files: files, html: html)
         }
     }
 
@@ -1172,7 +1228,8 @@ enum MailBridge {
         draft: [String: Any],
         subject: String,
         body: String,
-        files: [URL]
+        files: [URL],
+        html: String?
     ) throws -> [String: Any] {
         let app = try mailApplication(for: request)
 
@@ -1189,11 +1246,14 @@ enum MailBridge {
         boundEvents(app, by: request)
         let earlier = draftNumbers(app, subject: subject)
 
+        if html != nil, earlier == nil {
+            throw Failure(code: "invalid_argument", message: "Cannot identify the new HTML draft safely: Mail did not list prior drafts with this subject.")
+        }
         var properties: [String: Any] = [
             "subject": subject,
-            "content": body,
             "visible": false,
         ]
+        if html == nil { properties["content"] = body }
         if let sender { properties["sender"] = sender }
 
         guard let message = MailCTLMakeOutgoingMessage(app, properties) else {
@@ -1205,9 +1265,9 @@ enum MailBridge {
         // unknown when Mail timed out or answered with an error.
         boundEvents(app, by: request)
         try change(app) { app.outgoingMessages()?.add(message) }
-        let asked = wanted(draft, files: files)
+        let asked = wanted(draft, files: files, html: html)
         let signature = try unsaved(app, message) {
-            try applySignature(app, message, draft: draft, request: request)
+            try applySignature(app, message, draft: draft, html: html, request: request)
         }
         try fillAndSave(app, message, wanted: asked, files: files, content: nil, request: request)
 
@@ -1236,7 +1296,9 @@ enum MailBridge {
     /// Measured on 2026-09-26 (macOS 27.0): replying to a message in Drafts left
     /// Mail's scripting waiting on itself until Mail was quit. The client
     /// refuses a draft as the source before it gets here.
-    private static func createResponseDraft(verb: String, request: [String: Any]) throws -> [String: Any] {
+    private static func createResponseDraft(
+        verb: String, request: [String: Any], html: String? = nil
+    ) throws -> [String: Any] {
         let targets = (request["targets"] as? [[String: Any]]) ?? []
         guard targets.count == 1 else {
             throw Failure(code: "invalid_argument", message: "`\(verb)` answers exactly one message.")
@@ -1244,7 +1306,7 @@ enum MailBridge {
         let draft = (request["draft"] as? [String: Any]) ?? [:]
         let staged = try attachmentURLs(draft["attachments"])
         return try withMailCopies(of: staged) { files in
-            try createResponseDraft(verb: verb, request: request, target: targets[0], draft: draft, files: files)
+            try createResponseDraft(verb: verb, request: request, target: targets[0], draft: draft, files: files, html: html)
         }
     }
 
@@ -1253,7 +1315,8 @@ enum MailBridge {
         request: [String: Any],
         target: [String: Any],
         draft: [String: Any],
-        files: [URL]
+        files: [URL],
+        html: String?
     ) throws -> [String: Any] {
         let targets = [target]
         let app = try mailApplication(for: request)
@@ -1286,6 +1349,11 @@ enum MailBridge {
         boundEvents(app, by: request)
         let subject = readBack(app) { message.subject ?? "" } ?? ""
         let earlier = draftNumbers(app, subject: subject)
+        if html != nil, subject.isEmpty || earlier == nil {
+            throw abandon(app, message, after: Failure(
+                code: "draft_failed", message: "Cannot identify the HTML draft safely for MIME readback."
+            ))
+        }
         // The outgoing message exists from here on, so this failure is
         // cleaned up after like any other before the save.
         var excluded: [String] = []
@@ -1295,12 +1363,13 @@ enum MailBridge {
                 try dropOwnAddresses(app, message, also: stringList(draft["exclude"]))
             }
         }
-        let asked = wanted(draft, files: files)
+        let asked = wanted(draft, files: files, html: html)
         let signature = try unsaved(app, message) {
-            try applySignature(app, message, draft: draft, request: request)
+            try applySignature(app, message, draft: draft, html: html, request: request)
         }
         try fillAndSave(
-            app, message, wanted: asked, files: files, content: draft["content"] as? String, request: request
+            app, message, wanted: asked, files: files, content: draft["content"] as? String,
+            clearForwardedBody: verb == "forward-draft", request: request
         )
 
         let sourceId = (targets[0]["messageId"] as? String) ?? ""
@@ -1366,6 +1435,7 @@ enum MailBridge {
     /// the newest holds, and what is wrong with it (WriteOutcome.checkSavedDraft).
     private struct DraftReading {
         let saved: MailMessage
+        let number: Int
         let fresh: Int
         let filed: [String: Any]
         let problems: [String]
@@ -1388,7 +1458,7 @@ enum MailBridge {
         inReplyTo: String? = nil,
         request: [String: Any]
     ) -> [String: Any] {
-        let payload = readBackSaved(
+        var (payload, number) = readBackSaved(
             app, message, subject: subject, earlier: earlier, wanted: wanted, payload: base, inReplyTo: inReplyTo,
             request: request
         )
@@ -1399,9 +1469,58 @@ enum MailBridge {
         // close Mail did not confirm is reported beside what the read-back found.
         boundEvents(app, by: request)
         _ = MailCTLTakeEventError(app)
-        MailCTLCloseOutgoing(message, payload["draft"] == nil)
+        // HTML uses a single explicit save; don't rewrite a draft whose HTML
+        // may already have been persisted. Verify that exact record after close.
+        MailCTLCloseOutgoing(message, wanted.html == nil && payload["draft"] == nil)
         let closed = MailCTLTakeEventError(app)
+        if let html = wanted.html {
+            let proof = closed == 0 ? savedHTMLProof(
+                app, html: html, number: number, subject: subject, earlier: earlier, request: request
+            ) : nil
+            let verified = proof?["verified"] as? Bool == true
+            payload["htmlVerified"] = verified
+            if verified, proof?["quoted"] as? Bool == true {
+                payload["htmlQuotedByMail"] = true
+                payload["beforeSending"] = "Apple Mail wrapped the HTML in a quotation. Review the appearance in Mail before sending."
+            }
+            if !verified {
+                payload["status"] = "partial"
+                payload["verified"] = false
+                payload["warnings"] = (payload["warnings"] as? [String] ?? []) + [
+                    "MailCTL could not prove the requested HTML was preserved in the saved draft's MIME. " +
+                    "Check Drafts before trying again. No plain-text fallback was attempted."
+                ]
+            }
+        }
         return WriteOutcome.afterClosingSavedDraft(payload, closeStatus: closed)
+    }
+
+    static func boundedDraftSource(size: Int?, readSource: () -> String?) -> String? {
+        let limit = 32 * 1024 * 1024 // Must match MAX_SOURCE_BYTES in the MIME worker.
+        // Do not ask Mail to materialize an unbounded Apple Event reply. A
+        // missing/error/zero messageSize is not evidence that source is small.
+        guard let size, (1...limit).contains(size),
+              let source = readSource(), !source.isEmpty, source.utf8.count <= limit else { return nil }
+        return source
+    }
+
+    private static func savedHTMLProof(
+        _ app: MailApp, html: String, number: Int?, subject: String, earlier: Set<Int>?, request: [String: Any]
+    ) -> [String: Any]? {
+        guard let number, !WriteOutcome.timeIsUp(deadline(request)) else { return nil }
+        boundEvents(app, by: request)
+        guard WriteOutcome.savedDraft(subject: subject, earlier: earlier, now: draftNumbers(app, subject: subject))
+                == .found(number, new: 1),
+              let messages = app.draftsMailbox?.messages(), let saved = MailCTLMessageWithID(messages, number),
+              !WriteOutcome.timeIsUp(deadline(request)) else { return nil }
+        boundEvents(app, by: request)
+        let size = readBack(app) { saved.messageSize }
+        guard let source = boundedDraftSource(size: size, readSource: {
+            guard !WriteOutcome.timeIsUp(deadline(request)) else { return nil }
+            boundEvents(app, by: request)
+            return readBack(app) { saved.source ?? "" }
+        }) else { return nil }
+        return draftHTMLWorker(["html": html, "source": source], request: request)
     }
 
     /// Find the draft Mail just saved and say what is in it.
@@ -1424,7 +1543,7 @@ enum MailBridge {
         payload base: [String: Any],
         inReplyTo: String?,
         request: [String: Any]
-    ) -> [String: Any] {
+    ) -> ([String: Any], Int?) {
         var payload = base
         payload["status"] = "ok"
         payload["protocolVersion"] = MailCTLInfo.protocolVersion
@@ -1443,7 +1562,7 @@ enum MailBridge {
         // before the save, is settled without another Apple Event.
         var looked = WriteOutcome.savedDraft(subject: subject, earlier: earlier, now: [])
         if case .unverifiable(let note) = looked {
-            return unverified(note)
+            return (unverified(note), nil)
         }
         let settled = Date().addingTimeInterval(settleTime)
         var nextSave = Date().addingTimeInterval(1)
@@ -1451,7 +1570,7 @@ enum MailBridge {
             keepLooking: {
                 guard Date() < settled, !WriteOutcome.timeIsUp(deadline(request)) else { return false }
                 Thread.sleep(forTimeInterval: 0.3)
-                if Date() >= nextSave {
+                if wanted.html == nil, Date() >= nextSave {
                     boundEvents(app, by: request)
                     MailCTLSaveScriptingObject(message)
                     nextSave = Date().addingTimeInterval(1)
@@ -1480,19 +1599,32 @@ enum MailBridge {
                     .init(key: "attachments", what: "attachments", asked: wanted.attachments,
                           found: readBack(app) { MailCTLNames(saved.mailAttachments()) }),
                 ])
-                return DraftReading(saved: saved, fresh: fresh, filed: check.filed, problems: check.problems)
+                var problems = check.problems
+                if wanted.html != nil, let names = check.filed["attachments"] as? [String], names.count > wanted.attachments.count {
+                    problems.append("Mail reported unexpected attachments in the saved HTML draft.")
+                }
+                return DraftReading(saved: saved, number: number, fresh: fresh, filed: check.filed, problems: problems)
             }
         )
         guard let reading else {
-            if case .pending(let note) = looked { return unverified(note) }
-            return unverified("Mail accepted the draft, and it has not appeared in Drafts yet.")
+            if case .pending(let note) = looked { return (unverified(note), nil) }
+            return (unverified("Mail accepted the draft, and it has not appeared in Drafts yet."), nil)
         }
-        let (saved, fresh, problems) = (reading.saved, reading.fresh, reading.problems)
+        let (saved, fresh) = (reading.saved, reading.fresh)
+        var problems = reading.problems
         // When the caller named no account, Mail chose one while saving.
         // Report the address the draft actually carries.
-        if (payload["sender"] as? String)?.isEmpty ?? true,
-           let chosen = readBack(app, { saved.sender ?? "" }), !chosen.isEmpty {
-            payload["sender"] = chosen
+        let expectedSender = payload["sender"] as? String ?? ""
+        if wanted.html != nil || expectedSender.isEmpty {
+            if let chosen = readBack(app, { saved.sender ?? "" }), !chosen.isEmpty {
+                payload["sender"] = chosen
+                if !expectedSender.isEmpty,
+                   WriteOutcome.bareAddress(chosen).caseInsensitiveCompare(WriteOutcome.bareAddress(expectedSender)) != .orderedSame {
+                    problems.append("The saved HTML draft does not use the requested sender.")
+                }
+            } else if wanted.html != nil {
+                problems.append("Mail did not confirm the sender of the saved HTML draft.")
+            }
         }
         var filed = reading.filed
         if let inReplyTo {
@@ -1502,6 +1634,9 @@ enum MailBridge {
             }
             filed["inReplyTo"] = WriteOutcome.headerValues("In-Reply-To", in: headers).first ?? NSNull()
             payload["threaded"] = threaded
+            if wanted.html != nil, !threaded {
+                problems.append("Mail did not confirm the HTML reply's In-Reply-To header.")
+            }
         }
         payload["draft"] = filed
         if fresh > 1 {
@@ -1515,7 +1650,7 @@ enum MailBridge {
             payload["status"] = "partial"
             payload["warnings"] = problems
         }
-        return payload
+        return (payload, fresh == 1 ? reading.number : nil)
     }
 
     private static func add(
