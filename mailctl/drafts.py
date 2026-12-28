@@ -36,6 +36,7 @@ import stat
 import time
 import unicodedata
 import uuid
+from collections import Counter
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from pathlib import Path
 from typing import Any
@@ -640,12 +641,6 @@ def _sending_account(token: str, accounts: dict[str, dict[str, Any]]) -> dict[st
             code="account_ambiguous",
         )
     row = named[0]
-    if row.get("enabled") is False:
-        raise WriteError(
-            f"Mail is turned off for the account {row.get('name') or token}, so Mail cannot write from it. "
-            "Turn Mail on for it in System Settings > Internet Accounts.",
-            code="account_off",
-        )
     if not row.get("addresses"):
         raise WriteError(
             f"The account {row.get('name') or token} has no address to write from.",
@@ -654,7 +649,7 @@ def _sending_account(token: str, accounts: dict[str, dict[str, Any]]) -> dict[st
     return account_fields(row, token)
 
 
-def _signature(asked: str | None, draft: dict[str, Any] | None) -> dict[str, Any] | None:
+def _signature(asked: str | None, draft: dict[str, Any] | None, context: dict[str, Any]) -> dict[str, Any] | None:
     """The signature the host should put in the draft, or None to leave Mail's own.
 
     `draft` is a new message's, and None for a reply or a forward. Mail gives
@@ -662,6 +657,9 @@ def _signature(asked: str | None, draft: dict[str, Any] | None) -> dict[str, Any
     scripting gets one signature for every account instead, whichever was last
     chosen in Mail's settings (NOTES-FOR-BUILDERS.md D14), so the account's own is
     named here. An empty name means no signature.
+
+    Mail only takes a name, so a default that MailCTL cannot tell from another
+    signature is left out. `context["signatureNotes"]` says so, by address.
     """
     from .broker import run_hosted
 
@@ -686,13 +684,24 @@ def _signature(asked: str | None, draft: dict[str, Any] | None) -> dict[str, Any
             )
         return {"name": found[0]["name"], "asked": True}
     names = {row.get("id"): row["name"] for row in signatures}
+    shared = {name for name, count in Counter(names.values()).items() if count > 1}
+    notes = context.setdefault("signatureNotes", {})
 
     def default(account: dict[str, Any]) -> str:
         """What Mail would put in. For a random or sequential choice, one of the account's at random."""
         chosen = account.get("signature")
         if account.get("choose") in {"random", "sequential"}:
             chosen = random.choice(account.get("signatures") or [None])
-        return names.get(chosen) or ""
+        name, note = names.get(chosen) or "", None
+        if name in shared:
+            note = (f"Mail has more than one signature named {name}, so the draft has none. "
+                    "Give each its own name in Mail > Settings > Signatures.")
+        elif account.get("choose") == "unknown":
+            note = "MailCTL could not read which signature this account uses, so the draft has none. Pick one with --signature."
+        if note:
+            name = ""
+            notes.update({str(address).casefold(): note for address in account.get("addresses") or []})
+        return name
 
     accounts = [row for row in listing.get("accounts") or [] if isinstance(row, dict)]
     named = str(draft.get("accountId") or "").casefold()
@@ -807,7 +816,7 @@ def build_request(verb: str, args: argparse.Namespace) -> tuple[dict[str, Any], 
                     )
             draft["mailto"] = _mailto(draft)
             return {"verb": verb, "draft": draft}, context
-        draft["signature"] = _signature(getattr(args, "signature", None), draft)
+        draft["signature"] = _signature(getattr(args, "signature", None), draft, context)
         return {"verb": verb, "draft": draft}, context
 
     # The one lookup of the source. Its text, its attachments and the Apple
@@ -844,7 +853,7 @@ def build_request(verb: str, args: argparse.Namespace) -> tuple[dict[str, Any], 
     own = {str(address).casefold() for row in accounts.values() for address in row.get("addresses") or []}
     own.update(delivered_to(headers))
     draft = {"to": to, "cc": cc, "bcc": bcc, "content": compose_text(verb, body, headers, original)}
-    signature = _signature(getattr(args, "signature", None), None)
+    signature = _signature(getattr(args, "signature", None), None, context)
     if signature:
         draft["signature"] = signature
     if verb == "reply-draft":
@@ -1087,6 +1096,9 @@ def run_draft(verb: str, args: argparse.Namespace, *, json_mode: bool) -> int:
     extra = list(context.get("warnings") or [])
     if verb == "reply-draft":
         extra += _reply_warnings(payload, context)
+    note = (context.get("signatureNotes") or {}).get(parseaddr(str(payload.get("sender") or ""))[1].casefold())
+    if note:
+        extra.append(note)
     if extra:
         payload["warnings"] = [*(payload.get("warnings") or []), *extra]
         # The draft is saved, and it is not everything that was asked for.

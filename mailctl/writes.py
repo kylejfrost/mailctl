@@ -130,14 +130,25 @@ def _is_superhuman(path: str) -> bool:
 
 
 def _accounts_named(token: str, accounts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Every account `token` names exactly: by name, by id or by one of its addresses."""
+    """Every account `token` names exactly: by name, by id or by one of its addresses.
+
+    Not one whose Mail switch is off: Mail cannot change it. Naming only such
+    accounts is refused.
+    """
     needle = token.strip().casefold()
     named: list[dict[str, Any]] = []
     for row in accounts.values():
         keys = [row.get("id"), row.get("name"), *(row.get("addresses") or [])]
         if any(isinstance(key, str) and key.casefold() == needle for key in keys):
             named.append(row)
-    return named
+    on = [row for row in named if row.get("enabled") is not False]
+    if named and not on:
+        raise WriteError(
+            f"Mail is turned off for the account {named[0].get('name') or token}, so Mail cannot change anything "
+            "in it or write from it. Turn Mail on for it in System Settings > Internet Accounts.",
+            code="account_off",
+        )
+    return on
 
 
 def account_fields(row: dict[str, Any], wanted: str) -> dict[str, Any]:

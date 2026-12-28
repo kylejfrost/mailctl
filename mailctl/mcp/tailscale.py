@@ -17,6 +17,7 @@ import shutil
 import shlex
 import subprocess
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -175,6 +176,8 @@ def mount_target(path: str, *, status: dict | None = None, https: int = HTTPS_DE
 
     A proxy comes back as its target. A folder or a text comes back as words,
     which never equal MailCTL's target, so it is refused and left alone.
+    Tailscale keeps a folder under the path with a slash at the end, and
+    replaces it when the path is set without one, so both spellings count.
     """
 
     payload = status if status is not None else (_serve_status() or {})
@@ -188,10 +191,28 @@ def mount_target(path: str, *, status: dict | None = None, https: int = HTTPS_DE
         if (raw_port if separator else str(HTTPS_DEFAULT_PORT)) != str(https):
             continue
         handlers = value.get("Handlers")
-        served = _served_by(handlers.get(path)) if isinstance(handlers, dict) else None
-        if served:
-            return served
+        for spelling in (path, path + "/"):
+            served = _served_by(handlers.get(spelling)) if isinstance(handlers, dict) else None
+            if served:
+                return served
     return None
+
+
+def _refuse_a_taken_path(status: dict | None, path: str, https: int, ours: Iterable[str | None]) -> None:
+    """Raise unless ``path`` is free on the port ``https``, or serves one of MailCTL's own targets."""
+    if status is None:
+        raise TailnetError(
+            f"Tailscale did not say what it serves, so MailCTL cannot tell whether {path} is free. "
+            "Nothing was changed. Run `tailscale serve status`, then rerun."
+        )
+    if funnel_on(status, https):
+        raise TailnetError(funnel_error(https))
+    existing = mount_target(path, status=status, https=https)
+    if existing and existing.rstrip("/") not in ours:
+        raise TailnetError(
+            f"{path} on the tailnet already serves {existing}; clear it with "
+            f"'tailscale serve --https={https} --set-path={path} off', or choose another port with --https-port"
+        )
 
 
 def funnel_error(https: int) -> str:
@@ -235,20 +256,7 @@ def publish_path(
         raise TailnetError(f"invalid mount path: {path!r}")
     if not tailscale_path():
         raise TailnetError("Tailscale is not installed; install it from " + TAILSCALE_DOWNLOAD_URL)
-    current = _serve_status()
-    if current is None:
-        raise TailnetError(
-            f"Tailscale did not say what it serves, so MailCTL cannot tell whether {path} is free. "
-            "Nothing was changed. Run `tailscale serve status`, then rerun."
-        )
-    if funnel_on(current, https):
-        raise TailnetError(funnel_error(https))
-    existing = mount_target(path, status=current, https=https)
-    if existing and existing.rstrip("/") not in (target.rstrip("/"), previous):
-        raise TailnetError(
-            f"{path} on the tailnet already serves {existing}; clear it with "
-            f"'tailscale serve --https={https} --set-path={path} off', or choose another port with --https-port"
-        )
+    _refuse_a_taken_path(_serve_status(), path, https, (target.rstrip("/"), previous))
     proc = _run(
         ["serve", "--bg", "--yes", f"--https={https}", f"--set-path={path}", target],
         timeout=SERVE_TIMEOUT,
@@ -313,9 +321,14 @@ def install(launcher: Path, *, port: int | None = None, https: int | None = None
     saved = load_http_config() or {}
     old_https = https_port(saved)
     new_https = https or old_https
-    if funnel_on(_serve_status(), new_https):
-        return {**entry, "ok": False, "error": funnel_error(new_https)}
     previous = _target(saved) if saved.get("tailscale") else None
+    # Asked before anything is saved or started, and again before publishing.
+    try:
+        _refuse_a_taken_path(
+            _serve_status(), MOUNT_PATH, new_https, (previous, _target({**saved, **({"port": port} if port else {})}))
+        )
+    except TailnetError as exc:
+        return {**entry, "ok": False, "error": str(exc)}
     config = ensure_http_config(port=port)
     config["tailscale"] = {"hostname": status["dnsName"], "ips": status["ips"], "path": MOUNT_PATH}
     # Written only when it is not 443, so an older MailCTL reads the same config as before.
@@ -365,13 +378,14 @@ def install(launcher: Path, *, port: int | None = None, https: int | None = None
         return {**entry, "ok": False, "error": str(exc), "agent": agent}
     # The new address works, so the old one goes, if it is still MailCTL's own.
     warnings: list[str] = []
-    now = _serve_status() if previous and old_https != new_https else None
-    if (
-        mount_target(MOUNT_PATH, status=now or {}, https=new_https) == _target(config)
-        and mount_target(MOUNT_PATH, status=now or {}, https=old_https) == previous
-    ):
-        withdraw_path(path=MOUNT_PATH, https=old_https)
+    if previous and old_https != new_https:
         left = _serve_status()
+        if (
+            mount_target(MOUNT_PATH, status=left or {}, https=new_https) == _target(config)
+            and mount_target(MOUNT_PATH, status=left or {}, https=old_https) == previous
+        ):
+            withdraw_path(path=MOUNT_PATH, https=old_https)
+            left = _serve_status()
         if left is None or mount_target(MOUNT_PATH, status=left, https=old_https) == previous:
             warnings.append(
                 f"Tailscale may still serve {MOUNT_PATH} on port {old_https} too. To remove it, run "
@@ -382,7 +396,7 @@ def install(launcher: Path, *, port: int | None = None, https: int | None = None
         **({"warnings": warnings} if warnings else {}),
         "ok": True,
         "error": None,
-        "verified": True,
+        "verified": not warnings,
         "url": tailscale_url(config),
         "port": config["port"],
         "httpsPort": new_https,

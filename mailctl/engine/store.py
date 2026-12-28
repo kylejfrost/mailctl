@@ -279,6 +279,8 @@ class EnvelopeStore:
         self.snapshot_dir = snapshot_dir
         self._snapshot = snapshot
         self._schema = schema
+        # The accounts this connection leaves out, because Mail is off for them.
+        self.hidden_accounts: set[str] = set()
 
     def __enter__(self) -> EnvelopeStore:
         return self
@@ -387,12 +389,13 @@ class EnvelopeStore:
             ) from exc
         from .accounts import hide_accounts_mail_is_off_for
 
+        hidden: set[str] = set()
         try:
-            hide_accounts_mail_is_off_for(conn)
+            hidden = hide_accounts_mail_is_off_for(conn)
         except sqlite3.Error:
             # Reads then show the account as before, which is no reason to fail them.
             conn.execute("PRAGMA query_only = ON")
-        return cls(
+        store = cls(
             conn,
             index_path if snapshot is None else snapshot.path / "Envelope Index",
             source=source,
@@ -400,6 +403,8 @@ class EnvelopeStore:
             snapshot_dir=None if snapshot is None else snapshot.path,
             snapshot=snapshot,
         )
+        store.hidden_accounts = hidden
+        return store
 
 
 def open_store(mail_root: Path | str | None = None) -> EnvelopeStore:

@@ -312,14 +312,33 @@ def test_the_https_port_never_takes_or_removes_another_route(monkeypatch: pytest
     assert tailscale.https_port(http_transport.load_http_config()) == 443  # still serving where it was
 
 
-def test_a_folder_shared_at_the_same_path_is_never_replaced_or_removed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A route can also serve a folder or a text; only a proxy was seen, so setup replaced those."""
-    theirs = {(443, "/mailctl"): {"Path": "/Users/me/Public"}}
+@pytest.mark.parametrize("path", ["/mailctl", "/mailctl/"])
+def test_a_folder_shared_at_the_same_path_is_never_replaced_or_removed(monkeypatch: pytest.MonkeyPatch, path) -> None:
+    """A route can also serve a folder or a text; only a proxy was seen, so setup replaced those.
+
+    Tailscale adds the slash to a folder's path, and drops that route when `/mailctl` is set.
+    """
+    theirs = {(443, path): {"Path": "/Users/me/Public"}}
     serve = FakeServe(monkeypatch, theirs)
+    started = []
+    monkeypatch.setattr(tailscale, "install_http_agent", lambda _launcher: started.append(1) or {"ok": True})
     refused = tailscale.install(Path("/x/mailctl"))
     assert refused["ok"] is False and "already serves files from /Users/me/Public" in refused["error"]
+    # Refused before anything was saved or started.
+    assert started == [] and http_transport.load_http_config() is None
     tailscale.remove()
     assert serve.routes == theirs and serve.log == []
+
+
+def test_a_move_says_so_when_the_old_port_may_still_be_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    serve = FakeServe(monkeypatch, {})
+    tailscale.install(Path("/x/mailctl"))
+    answer = tailscale._serve_status
+    # Tailscale stops answering once the new address is published.
+    monkeypatch.setattr(tailscale, "_serve_status", lambda: None if (8443, "/mailctl") in serve.routes else answer())
+    moved = tailscale.install(Path("/x/mailctl"), https=8443)
+    assert moved["ok"] and moved["verified"] is False
+    assert "tailscale serve --https=443 --set-path=/mailctl off" in moved["warnings"][0]
 
 
 def test_remove_is_not_ok_while_the_service_stays_loaded(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -131,6 +131,11 @@ def fts5_available() -> bool:
         return False
 
 
+def _hidden(store: Any) -> str:
+    """The accounts the store leaves out, as one value to compare."""
+    return ",".join(sorted(getattr(store, "hidden_accounts", ())))
+
+
 class BodyIndex:
     def __init__(self, path: Path | None = None) -> None:
         self.path = Path(path) if path is not None else body_index_path()
@@ -198,6 +203,8 @@ class BodyIndex:
                     str(payload["writeGeneration"]) == str(store.schema.write_generation)
                     and meta.get("mailRoot") == str(store.mail_root)
                     and meta.get("storeUUID") == (store.schema.uuid or "")
+                    # Mail turned on again for an account brings its messages back.
+                    and meta.get("hiddenAccounts", "") == _hidden(store)
                 )
                 payload["current"] = bool(current)
             else:
@@ -350,7 +357,8 @@ class BodyIndex:
                     conn.execute(f"DELETE FROM files WHERE id IN ({marks})", batch)
                     conn.execute(f"DELETE FROM bodies WHERE id IN ({marks})", batch)
                 generation = store.schema.write_generation
-                self._set_meta(conn, {"writeGeneration": "" if generation is None else generation, "complete": 1})
+                self._set_meta(conn, {"writeGeneration": "" if generation is None else generation, "complete": 1,
+                                      "hiddenAccounts": _hidden(store)})
             conn.commit()
         finally:
             conn.close()

@@ -22,6 +22,8 @@ from mailctl.engine.commands_intel import (
     cmd_vips,
 )
 from mailctl.engine.errors import EngineError, UsageError
+from mailctl.engine.locator import parse_mailbox_url
+from mailctl.engine.store import open_store
 
 
 def test_sql_backed_command_requires_envelope_index(tmp_path: Path, monkeypatch):
@@ -93,6 +95,16 @@ def test_remind_me_unions_plist_and_read_later_without_double_count(tmp_path: Pa
     item = payload["reminders"][0]
     assert item["id"] == 106
     assert item["source"] == "remindMe"
+
+
+def test_a_reminder_goes_with_its_account_when_mail_is_off(tmp_path: Path, monkeypatch):
+    root = _intel_env(tmp_path, monkeypatch)
+    with open_store(root) as store:
+        url = store.conn.execute(
+            "SELECT url FROM mailboxes WHERE ROWID = (SELECT mailbox FROM messages WHERE ROWID = 106)").fetchone()[0]
+    account = parse_mailbox_url(url).account.upper()
+    monkeypatch.setattr("mailctl.engine.accounts.accounts_mail_is_off_for", lambda _path=None: {account})
+    assert cmd_remind_me(["remind-me", "--json"])["reminders"] == []
 
 
 def test_remind_me_refuses_threads_it_cannot_group(tmp_path: Path, monkeypatch):

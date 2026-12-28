@@ -410,6 +410,14 @@ def cmd_remind_me(argv: list[str]) -> dict[str, Any]:
         rows = _execute_optional(store, sql, params)
         by_hash = {row.get("message_id"): row for row in rows}
         items = join_remind_me(plist, by_hash)
+        if store.hidden_accounts and hash_params:
+            # A reminder on a message of an account that is off is hidden with it.
+            known, shown = (
+                {row[0] for row in store.conn.execute(
+                    f"SELECT messages.message_id FROM {table} WHERE {hash_pred}", hash_params)}
+                for table in ("main.messages", "messages")
+            )
+            items = [item for item in items if item.get("messageIdHash") not in known - shown]
         if args.account or args.mailbox or args.unread or args.since:
             items = [item for item in items if item.get("id") is not None]
         seen_ids = {item.get("id") for item in items if item.get("id") is not None}

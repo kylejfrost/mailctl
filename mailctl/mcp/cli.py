@@ -341,9 +341,8 @@ def run_mcp_doctor(json_mode: bool) -> int:
     else:
         print(f"MailCTL MCP: {len(MCP_TOOL_NAMES)} tools, served by {payload.get('launcher')}")
         _print_connections(payload, tailscale_mod)
-        if tail.get("funnel"):
-            print("  Tailscale Funnel is on for port 443, so the endpoint is public. Turn Funnel off for that port.")
-        elif not ok:
+        # With Funnel on, the line above says so and names the port.
+        if not ok and not tail.get("funnel"):
             print("  Tailscale endpoint is configured but not serving. Run `mailctl mcp install tailscale` to repair.")
     return 0 if ok else 1
 

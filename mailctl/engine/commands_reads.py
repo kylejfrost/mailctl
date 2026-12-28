@@ -1749,9 +1749,11 @@ def _stats_body_index_mail(ctx: ReadContext) -> dict[str, int] | None:
         "searchable_messages", "message_body_indexed"
     ):
         return None
-    total = _scalar_count(ctx, "SELECT COUNT(*) FROM searchable_messages")
+    # Mail's count has the messages of every account, so an account that is off is taken out.
+    shown = "message IN (SELECT ROWID FROM messages)" if ctx.store.hidden_accounts else "1"
+    total = _scalar_count(ctx, f"SELECT COUNT(*) FROM searchable_messages WHERE {shown}")
     indexed = _scalar_count(
-        ctx, "SELECT COUNT(*) FROM searchable_messages WHERE message_body_indexed = 1"
+        ctx, f"SELECT COUNT(*) FROM searchable_messages WHERE message_body_indexed = 1 AND {shown}"
     )
     return {"indexed": indexed, "notIndexed": max(0, total - indexed)}
 

@@ -470,7 +470,9 @@ the link, the error is `open_failed`, with `id`, `deepLink` and
 Settings > Internet Accounts. Mail shows nothing from it and stops
 syncing it, but keeps its old messages in its database. MailCTL leaves
 those out of every list, count and search, as Mail does. Naming the
-account with `--account` is refused with `account_off`.
+account with `--account` is refused with `account_off`. When Mail is off
+for every account, MailCTL hides none of them: it can't tell that from
+a change in how macOS stores the switch.
 
 `gmailLabelStores: true` marks an account whose mailboxes are Gmail
 labels: macOS's account settings say so, or the account has a
@@ -1035,7 +1037,8 @@ Mail has not downloaded its text. In both cases `warnings` says so and
 **Signature.** A draft gets the signature chosen for its account in
 Mail > Settings > Signatures. If that is None, it gets none. With 'At
 Random' or 'In Sequential Order', a new draft gets one of the account's
-signatures at random. `--signature NAME` picks another one, by its name
+signatures at random. If two signatures share the chosen one's name, the
+draft gets none, and `warnings` says so. `--signature NAME` picks another one, by its name
 or id from `mailctl signatures`, and `--signature none` leaves it out.
 An unknown name is refused with `signature_not_found`, and one that two
 signatures share with `signature_ambiguous`. The result's `signature`

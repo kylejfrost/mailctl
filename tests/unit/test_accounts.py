@@ -442,6 +442,17 @@ def test_an_account_with_mail_turned_off_is_hidden_like_in_mail(mail_env):
     assert _command("inbox")["messages"] == before
 
 
+def test_counts_and_the_body_index_follow_an_account_that_is_turned_on_again(mail_env):
+    before = _command("stats")["bodyIndex"]["mail"]
+    _mail_switches(3, 5)
+    _command("index", "build")
+    off = _command("stats")["bodyIndex"]
+    assert off["mail"]["indexed"] < before["indexed"] and off["mailctl"]["current"]
+    # Turned on again, its messages are not in the index, so the index is out of date.
+    _mail_switches(1, 3, 5)
+    assert _command("stats")["bodyIndex"]["mailctl"]["current"] is False
+
+
 def test_no_account_is_hidden_when_the_switches_say_nothing(mail_env):
     before = _command("inbox")["messages"]
     _mail_switches()

@@ -406,6 +406,30 @@ def test_a_new_draft_gets_the_signature_of_its_account(host):
     assert asked[3] is None
 
 
+def test_an_account_with_mail_turned_off_is_named_as_such(host, monkeypatch):
+    monkeypatch.setitem(ACCOUNTS["accounts"][1], "enabled", False)
+    for verb, fields in (("draft-create", {"to": ["a@example.test"]}), ("reply-draft", {"id": "11"})):
+        status, refused = call(verb, account="me@work.example", **fields)
+        assert status == 2 and refused["code"] == "account_off"
+    assert host["events"] == []
+
+
+@pytest.mark.parametrize(("setting", "note"), [
+    ({"signature": "S4"}, "more than one signature named Twin"),
+    ({"choose": "unknown", "signature": None}, "could not read which signature"),
+])
+def test_a_default_that_cannot_be_told_apart_is_left_out_and_said(host, monkeypatch, setting, note):
+    """Mail takes a signature's name only, so the wrong one of two could go in."""
+    for key, value in setting.items():
+        monkeypatch.setitem(SIGNATURES["accounts"][1], key, value)
+    host["reply"] = {"status": "ok", "created": True, "verified": True, "sender": "Me <me@work.example>"}
+    _, made = call("draft-create", to=["ada@example.test"], subject="Hi", account="me@work.example")
+    assert host["events"][-1]["draft"]["signature"] == {"name": ""}
+    assert note in made["warnings"][0]
+    host["reply"]["sender"] = "me@icloud.example"
+    assert "warnings" not in call("draft-create", to=["ada@example.test"], subject="Hi")[1]
+
+
 @pytest.mark.parametrize(
     ("verb", "fields"),
     [("draft-create", {"to": ["a@example.test"]}), ("reply-draft", {"id": "11"}),

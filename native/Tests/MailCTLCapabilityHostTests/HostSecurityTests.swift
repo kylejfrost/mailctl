@@ -28,6 +28,13 @@ private func sha256(_ data: Data) -> String {
         #expect(throws: HostError.self) { try EngineArchive.verified(archive, expected: "") }
     }
 
+    /// The draft commands send `--json` first, and got no signature settings.
+    @Test func mailsSettingsAreReadWhereverTheOptionsStand() {
+        #expect(PythonRunner.readsMailSettings(["signatures", "--json"]))
+        #expect(PythonRunner.readsMailSettings(["--json", "signatures"]))
+        #expect(!PythonRunner.readsMailSettings(["--json", "search", "signatures"]))
+    }
+
     /// The bootstrap imports `mailctl` from the bytes on its standard input,
     /// and never from a `mailctl` folder on disk beside it.
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))

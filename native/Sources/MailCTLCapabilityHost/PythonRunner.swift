@@ -158,7 +158,7 @@ runpy.run_module('mailctl.host_runtime', run_name='__main__')
         // Mail's settings say which signature an account uses. They are in
         // Mail's container, so the engine is told where only when the host
         // may already read there (FullDiskAccess.folders).
-        if argv.first == "signatures", FullDiskAccess.folders()["mailContainer"] == "authorized" {
+        if readsMailSettings(argv), FullDiskAccess.folders()["mailContainer"] == "authorized" {
             environment["MAILCTL_MAIL_PREFERENCES"] = Paths.mailContainerData()
                 .appendingPathComponent("Library/Preferences/com.apple.mail.plist").path
         }
@@ -171,6 +171,12 @@ runpy.run_module('mailctl.host_runtime', run_name='__main__')
             timeout: timeout(deadlineEpoch: deadlineEpoch),
             hungUp: hungUp
         )
+    }
+
+    /// Whether the command needs Mail's settings. Options can come before the
+    /// command's name: a client asks for `--json signatures`.
+    static func readsMailSettings(_ argv: [String]) -> Bool {
+        argv.first(where: { !$0.hasPrefix("-") }) == "signatures"
     }
 
     /// Start `python` on the engine archive `engine`, which it reads from

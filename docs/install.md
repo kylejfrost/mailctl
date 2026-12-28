@@ -300,6 +300,10 @@ Before 1.2.0 the commands were in `~/bin`. An upgrade moves them to `~/.local/bi
 - **Another `mailctl` in `~/.local/bin`** stops the upgrade before anything changes, and the installer names it.
 - **If `~/.local/bin` can't be written**, the commands stay in `~/bin`, and the next upgrade tries again.
 
+### Going back to 1.2.0
+
+Install the [1.2.0 disk image](https://github.com/viticci/mailctl/releases/tag/v1.2.0) over this version. If remote access uses another HTTPS port, first run `mailctl mcp install tailscale --https-port 443`, because 1.2.0 only knows that one.
+
 ### Going back to 1.1.2
 
 Older versions don't know the new folder, so remove this one first. Your settings, templates and macOS permissions stay.

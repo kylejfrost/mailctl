@@ -422,8 +422,8 @@ def accounts_mail_is_off_for(path: Path | str | None = None) -> set[str]:
     return off if any_on else set()
 
 
-def hide_accounts_mail_is_off_for(conn: sqlite3.Connection, path: Path | str | None = None) -> None:
-    """Make this connection read the Envelope Index without those accounts.
+def hide_accounts_mail_is_off_for(conn: sqlite3.Connection, path: Path | str | None = None) -> set[str]:
+    """Make this connection read the Envelope Index without those accounts, and return their ids.
 
     A temporary view with the table's own name comes before the table, so
     every query on this connection agrees with what Mail shows. It lives in
@@ -431,14 +431,14 @@ def hide_accounts_mail_is_off_for(conn: sqlite3.Connection, path: Path | str | N
     """
     off = accounts_mail_is_off_for(path)
     if not off:
-        return
+        return set()
     hidden = [
         int(row["id"])
         for row in conn.execute("SELECT ROWID AS id, url FROM mailboxes").fetchall()
         if (parse_mailbox_url(row["url"]).account or "").upper() in off
     ]
     if not hidden:
-        return
+        return set()
     listed = ",".join(str(ident) for ident in hidden)
     conn.execute("PRAGMA query_only = OFF")
     for table, column in (("messages", "mailbox"), ("mailboxes", "ROWID")):
@@ -450,6 +450,7 @@ def hide_accounts_mail_is_off_for(conn: sqlite3.Connection, path: Path | str | N
             f"WHERE {column} IS NULL OR {column} NOT IN ({listed})"
         )
     conn.execute("PRAGMA query_only = ON")
+    return off
 
 
 def load_accounts_db(
